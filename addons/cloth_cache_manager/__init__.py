@@ -7,7 +7,7 @@ Adapted from Cloth Cache Manager 1.1, by Gemini and Helices3D.
 bl_info = {
     "name": "Cloth Cache Manager",
     "author": "Gemini + Executive Produced by Helices3D",
-    "version": (1, 5, 1),
+    "version": (1, 6, 0),
     "blender": (5, 2, 2),
     "location": "3D View > Sidebar > Helix Tools",
     "description": "Manage cloth-cage caches for reliable timeline navigation",
@@ -23,9 +23,10 @@ from bpy.props import BoolProperty, PointerProperty
 from ._groups import GROUP_PROPERTY_NAME, cloth_groups, model_override_poll
 from ._settings import configure_preferences, set_confirmation_enabled, should_confirm_reset
 from ._ui import section, setup_layout
-from ._updates import create_updater
+from ._updates import create_updater, sidebar as _sidebar
 
 _UPDATER = create_updater(__package__, __file__)
+_SIDEBAR_OWNER = object()
 _UPDATER_REGISTERED = False
 
 
@@ -309,6 +310,13 @@ class VIEW3D_PT_ClothManager(bpy.types.Panel):
     bl_label = "Cloth Cache Manager"
     bl_order = 60
 
+    bl_parent_id = _sidebar.ROOT_PANEL_ID
+    bl_options = {"DEFAULT_CLOSED"}
+
+    @classmethod
+    def poll(cls, context):
+        return _sidebar.visible("cloth_cache_manager", context)
+
     def draw(self, context):
         layout = self.layout
         setup_layout(layout)
@@ -425,6 +433,7 @@ def register():
         configure_preferences(_UPDATER)
         _UPDATER.register()
         _UPDATER_REGISTERED = True
+        _sidebar.acquire("cloth_cache_manager", _SIDEBAR_OWNER)
         for cls in CLASSES:
             bpy.utils.register_class(cls)
             _registered_classes.append(cls)
@@ -460,6 +469,7 @@ def unregister():
         if _registered_type(cls) is cls:
             bpy.utils.unregister_class(cls)
     _registered_classes.clear()
+    _sidebar.release(_SIDEBAR_OWNER)
 
 
 if __name__ == "__main__":

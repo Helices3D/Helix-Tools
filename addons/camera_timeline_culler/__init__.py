@@ -3,7 +3,7 @@
 bl_info = {
     "name": "Camera Timeline Culler",
     "author": "OpenAI, Helices3D",
-    "version": (2, 2, 1),
+    "version": (2, 3, 0),
     "blender": (5, 2, 2),
     "location": "3D View > Sidebar > Helix Tools",
     "description": "Hide geometry outside every sampled camera view; restore it at any time",
@@ -18,10 +18,11 @@ from bpy.props import EnumProperty, FloatProperty, IntProperty, PointerProperty
 from mathutils import Vector
 
 from ._ui import section, setup_layout
-from ._updates import create_updater
+from ._updates import create_updater, sidebar as _sidebar
 
 
 _UPDATER = create_updater(__package__, __file__)
+_SIDEBAR_OWNER = object()
 
 
 COLLECTION_NAME = "CAMERA CULLED | Outside View"
@@ -564,6 +565,13 @@ class VIEW3D_PT_camera_cull_timeline(bpy.types.Panel):
     bl_category = "Helix Tools"
     bl_order = 30
 
+    bl_parent_id = _sidebar.ROOT_PANEL_ID
+    bl_options = {"DEFAULT_CLOSED"}
+
+    @classmethod
+    def poll(cls, context):
+        return _sidebar.visible("camera_timeline_culler", context)
+
     def draw(self, context):
         layout = self.layout
         setup_layout(layout)
@@ -639,6 +647,7 @@ def register():
         raise RuntimeError("Camera Timeline Culler is already registered. Disable the older or duplicate copy first.")
     try:
         _UPDATER.register()
+        _sidebar.acquire("camera_timeline_culler", _SIDEBAR_OWNER)
         for cls in CLASSES:
             bpy.utils.register_class(cls)
             _registered_classes.append(cls)
@@ -660,3 +669,4 @@ def unregister():
         if _registered_type(cls) is cls:
             bpy.utils.unregister_class(cls)
     _registered_classes.clear()
+    _sidebar.release(_SIDEBAR_OWNER)

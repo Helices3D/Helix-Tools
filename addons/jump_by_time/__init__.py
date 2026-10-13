@@ -10,16 +10,17 @@ from bpy.app.handlers import persistent
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
 from ._ui import section, setup_layout
-from ._updates import create_updater
+from ._updates import create_updater, sidebar as _sidebar
 
 
 _UPDATER = create_updater(__package__, __file__)
+_SIDEBAR_OWNER = object()
 
 
 bl_info = {
     "name": "Jump By Time",
     "author": "ChatGPT, Helices3D",
-    "version": (2, 2, 1),
+    "version": (2, 3, 0),
     "blender": (5, 2, 2),
     "location": "3D View > Sidebar > Helix Tools",
     "description": "Map external dialogue timestamps to scene frames with an adjustable start offset",
@@ -268,6 +269,13 @@ class JBT_PT_panel(bpy.types.Panel):
     bl_category = "Helix Tools"
     bl_order = 10
 
+    bl_parent_id = _sidebar.ROOT_PANEL_ID
+    bl_options = {"DEFAULT_CLOSED"}
+
+    @classmethod
+    def poll(cls, context):
+        return _sidebar.visible("jump_by_time", context)
+
     def draw(self, context):
         layout = self.layout
         setup_layout(layout)
@@ -352,6 +360,7 @@ def register():
     _preflight_registration()
     try:
         _UPDATER.register()
+        _sidebar.acquire("jump_by_time", _SIDEBAR_OWNER)
         _owns_properties = True
         _init_props()
         for cls in classes:
@@ -381,6 +390,7 @@ def unregister():
         _clear_props()
     _owns_properties = False
     _registered = False
+    _sidebar.release(_SIDEBAR_OWNER)
 
 
 if __name__ == "__main__":

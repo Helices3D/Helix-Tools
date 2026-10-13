@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Compiled root-to-first-contact hair trims. No scene Text or private assets."""
-bl_info = {'name':'Hair Contact Culler', 'author':'Helices3D', 'version':(0, 4, 1),
+bl_info = {'name':'Hair Contact Culler', 'author':'Helices3D', 'version':(0, 5, 0),
            'blender':(5,2,2), 'location':'View3D > Sidebar > Helix Tools',
            'description':'Keep hair from its root to clothing contact; remove the remaining tip',
            'category':'Object'}
@@ -13,9 +13,10 @@ import hashlib, json, math, time, uuid
 from . import _nodes
 from ._ui import HelixPanel, section, setup_layout, wrapped_label
 from .contacts import MeshContacts
-from ._updates import create_updater
+from ._updates import create_updater, sidebar as _sidebar
 
 _UPDATER = create_updater(__package__, __file__)
+_SIDEBAR_OWNER = object()
 _UPDATER_REGISTERED = False
 
 MAX_ITEMS=31
@@ -526,6 +527,13 @@ class HC_OT_help(bpy.types.Operator):
 class HC_PT_panel(HelixPanel,bpy.types.Panel):
     bl_idname='HC_PT_contact_culler'; bl_label='Hair Contact Culler'
     bl_order=50
+    bl_parent_id = _sidebar.ROOT_PANEL_ID
+    bl_options = {"DEFAULT_CLOSED"}
+
+    @classmethod
+    def poll(cls, context):
+        return _sidebar.visible("hair_contact_culler", context)
+
     def draw(self,context):
         layout=setup_layout(self.layout)
         source=resolve_source(context); meta=find_bundle(source)
@@ -646,6 +654,7 @@ def register():
     try:
         _UPDATER.register()
         _UPDATER_REGISTERED=True
+        _sidebar.acquire("hair_contact_culler", _SIDEBAR_OWNER)
         for cls in CLASSES: bpy.utils.register_class(cls); done.append(cls)
         bpy.types.Object.helix_hair_cull=PointerProperty(type=HC_Settings)
         for handler,fn in HANDLERS:
@@ -664,6 +673,7 @@ def register():
             if _UPDATER_REGISTERED:
                 _UPDATER.unregister()
                 _UPDATER_REGISTERED=False
+            _sidebar.release(_SIDEBAR_OWNER)
         raise
 
 
@@ -672,7 +682,9 @@ def unregister():
     if _UPDATER_REGISTERED:
         _UPDATER.unregister()
         _UPDATER_REGISTERED=False
-    if not _registered: return
+    if not _registered:
+        _sidebar.release(_SIDEBAR_OWNER)
+        return
     if bpy.app.timers.is_registered(_tick): bpy.app.timers.unregister(_tick)
     for handler,fn in HANDLERS:
         if fn in handler: handler.remove(fn)
@@ -683,3 +695,4 @@ def unregister():
     del bpy.types.Object.helix_hair_cull
     for cls in reversed(CLASSES): bpy.utils.unregister_class(cls)
     _registered=False
+    _sidebar.release(_SIDEBAR_OWNER)

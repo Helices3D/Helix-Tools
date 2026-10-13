@@ -4,7 +4,7 @@
 bl_info = {
     "name": "Texture Resolution",
     "author": "Codex, Helices3D",
-    "version": (1, 0, 1),
+    "version": (1, 1, 0),
     "blender": (5, 2, 2),
     "location": "3D Viewport > Sidebar > Helix Tools",
     "description": "Create half-resolution textures and switch back to their originals",
@@ -21,9 +21,10 @@ from ._core import (
     memory_estimates, refresh_statistics, setup_scene, statistics_snapshot, switch_scene,
 )
 from ._layout import section, setup_layout
-from ._updates import create_updater
+from ._updates import create_updater, sidebar as _sidebar
 
 _UPDATER = create_updater(__package__, __file__)
+_SIDEBAR_OWNER = object()
 _UPDATER_REGISTERED = False
 _REGISTERED_CLASSES = []
 _OWNED_SCENE_PROPERTY = None
@@ -328,6 +329,13 @@ class HELIX_TEXTURES_PT_main(Panel):
     bl_category = "Helix Tools"
     bl_order = 70
 
+    bl_parent_id = _sidebar.ROOT_PANEL_ID
+    bl_options = {"DEFAULT_CLOSED"}
+
+    @classmethod
+    def poll(cls, context):
+        return _sidebar.visible("texture_resolution", context)
+
     def draw(self, context):
         layout = setup_layout(self.layout)
         settings = _settings(context.scene)
@@ -431,6 +439,7 @@ def register():
     try:
         _UPDATER.register()
         _UPDATER_REGISTERED = True
+        _sidebar.acquire("texture_resolution", _SIDEBAR_OWNER)
         for cls in CLASSES:
             bpy.utils.register_class(cls)
             _REGISTERED_CLASSES.append(cls)
@@ -457,6 +466,7 @@ def unregister():
         if _registered_type(cls) is cls:
             bpy.utils.unregister_class(cls)
     _REGISTERED_CLASSES.clear()
+    _sidebar.release(_SIDEBAR_OWNER)
 
 
 if __name__ == "__main__":

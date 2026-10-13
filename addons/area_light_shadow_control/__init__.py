@@ -8,7 +8,7 @@ from the previous slider result. No handlers run when opening a project.
 bl_info = {
     "name": "Light Size and Shadow Control",
     "author": "Codex, Helices3D",
-    "version": (1, 4, 1),
+    "version": (1, 5, 0),
     "blender": (5, 2, 2),
     "location": "3D Viewport > Sidebar > Helix Tools",
     "description": "Resize light sources and enable Eevee shadows in one click",
@@ -31,9 +31,10 @@ from bpy.props import (
 )
 from bpy.types import Operator, Panel, PropertyGroup, UIList
 from ._ui import section, setup_layout
-from ._updates import create_updater
+from ._updates import create_updater, sidebar as _sidebar
 
 _UPDATER = create_updater(__package__, __file__)
+_SIDEBAR_OWNER = object()
 _UPDATER_REGISTERED = False
 
 BASELINE_KEY = "_area_light_shadow_control_baseline_v1"
@@ -1157,6 +1158,13 @@ class VIEW3D_PT_alsc_main(Panel):
     bl_category = "Helix Tools"
     bl_order = 40
 
+    bl_parent_id = _sidebar.ROOT_PANEL_ID
+    bl_options = {"DEFAULT_CLOSED"}
+
+    @classmethod
+    def poll(cls, context):
+        return _sidebar.visible("area_light_shadow_control", context)
+
     def draw(self, context):
         layout, settings = self.layout, _settings(context.scene)
         setup_layout(layout)
@@ -1325,6 +1333,7 @@ def register():
     try:
         _UPDATER.register()
         _UPDATER_REGISTERED = True
+        _sidebar.acquire("area_light_shadow_control", _SIDEBAR_OWNER)
         for cls in CLASSES:
             bpy.utils.register_class(cls)
             registered.append(cls)
@@ -1339,6 +1348,7 @@ def register():
             if _UPDATER_REGISTERED:
                 _UPDATER.unregister()
                 _UPDATER_REGISTERED = False
+            _sidebar.release(_SIDEBAR_OWNER)
         raise
 
 
@@ -1357,6 +1367,7 @@ def unregister():
             bpy.utils.unregister_class(cls)
     _REGISTERED_CLASSES.clear()
     _BUSY_SCENES.clear()
+    _sidebar.release(_SIDEBAR_OWNER)
 
 
 if __name__ == "__main__":

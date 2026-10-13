@@ -6,7 +6,8 @@ to install all seven tools once, or choose individual ZIPs from the
 **Preferences → Get Extensions → Install from Disk** in **Blender 5.2.2 LTS**,
 then enable the installed extensions. The complete suite is one extension;
 individual tools are separate extensions that each work independently.
-Open the 3D Viewport sidebar (`N`) and choose **Helix Tools**.
+Open the 3D Viewport sidebar (`N`), choose the **Helix Tools** tab, and expand
+the **Helix Tools** panel.
 
 Before enabling the suite, disable all individual Helix tool extensions. When
 switching back to individual installs, disable the suite first. Both choices use
@@ -15,13 +16,6 @@ projects and shortcuts continue to work. Keep only one enabled copy of each tool
 Versioned ZIPs are also available on the
 [releases page](https://github.com/Helices3D/Helix-Tools/releases).
 
-Click a section's disclosure header to collapse or expand its boxed controls.
-Each section folds independently; collapsing it only hides its controls and
-does not change the tool's settings or results.
-Primary actions stay near their inputs. Optional mapping, display, sampling,
-and maintenance controls start collapsed; expand them when needed. Hover over
-a control for its explanation, or use the tool's help section or Quick Guide.
-
 Save a backup of an existing `.blend` before upgrading. When installing a
 replacement ZIP manually, disable the previous copy before enabling its
 replacement: original operator names are preserved so existing shortcuts and
@@ -29,6 +23,28 @@ scripts continue to work. Do not run both copies simultaneously. Existing scene
 settings and light baselines are retained;
 upgrading does not attempt to guess which ordinary empties were created by the
 old Smart Empty version.
+
+## Sidebar
+
+All installed, enabled Helix tools share one collapsible **Helix Tools** panel.
+Individual tool panels start collapsed; expand the tool you want to use.
+The filter button at the upper right of the **Helix Tools** header opens a
+checklist. Tick the tools you want shown and untick the others. Only tools from
+enabled extensions appear in this checklist. Even with every tool hidden, the
+header and filter remain available so you can show them again.
+
+These checkboxes only show or hide controls. They do not uninstall or disable
+extensions, change scene settings, or stop existing texture, physics, hair, or
+lighting effects. Visibility choices are saved automatically in Blender's user
+configuration directory and apply across projects, restarts, and both standalone
+and suite installations.
+
+Click a section's disclosure header to collapse or expand its boxed controls.
+Each section folds independently; collapsing it only hides its controls and
+does not change the tool's settings or results. Primary actions stay near their
+inputs. Optional mapping, display, sampling, and maintenance controls start
+collapsed; expand them when needed. Hover over a control for its explanation,
+or use the tool's help section or Quick Guide.
 
 ## Updates
 

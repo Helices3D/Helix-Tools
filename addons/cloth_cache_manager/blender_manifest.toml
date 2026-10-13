@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "cloth_cache_manager"
-version = "1.5.1"
+version = "1.6.0"
 name = "Cloth Cache Manager"
 tagline = "Promote and reset cloth caches across checked objects"
 maintainer = "Helices3D"
@@ -11,5 +11,5 @@ blender_version_max = "5.2.3"
 license = ["SPDX:GPL-3.0-or-later"]
 
 [permissions]
-files = "Manage cloth cache files, update packages, and version backups"
+files = "Manage cloth caches, sidebar choices and update backups"
 network = "Check GitHub releases and install verified Helix tool updates"

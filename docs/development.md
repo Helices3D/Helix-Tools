@@ -13,6 +13,23 @@ root extension. Run `python scripts/sync_updaters.py` after editing the shared
 source to refresh the tracked `_updates/` copies in each add-on and the suite.
 The builder rejects copies that differ from the shared source.
 
+The common sidebar is implemented in `shared/helix_updates/sidebar.py` and
+mirrored into the same `_updates/` copies. Enabled standalone tools and the
+suite reuse one registered **Helix Tools** parent panel and one filter popover.
+The helper tracks participating tools: registering the first creates the common
+UI, and unregistering the last removes it. Each tool panel belongs to that parent
+and starts collapsed. Keep this lifecycle safe when disabling tools in any order,
+rolling back registration, and switching between suite and standalone copies.
+
+The filter saves panel visibility in a small JSON file in Blender's user
+configuration directory. Its choices are independent of scenes and extension
+enablement; hiding a panel must not modify scene settings, unregister operators,
+or undo an existing tool result. Read configuration when the shared helper starts
+and write it when a choice changes. Draw callbacks should only read cached
+visibility and registered tool metadata, without traversing scenes or reading
+files. Test persistence, all-hidden recovery, and shared-parent cleanup alongside
+the existing registration checks.
+
 Keep sidebar controls consistent with Light Control: label/value rows without
 animation decorators, a prominent primary action near its inputs, independent
 collapsible sections, and optional details closed initially. Use concise visible
@@ -101,7 +118,9 @@ selection, frame, visibility, and simulation settings. The archive check extract
 fresh ZIPs into separate Blender extension namespaces and uses Blender's supported
 enable/disable lifecycle, including its restricted registration context.
 Sidebar draw checks use registered scene data to exercise open and collapsed
-sections, independent headers, and unchanged tool settings.
+sections, independent headers, and unchanged tool settings. Shared-sidebar
+checks cover tool visibility, persistence across reloads and installation choices,
+the all-hidden state, and cleanup after individual tools are disabled.
 The official Blender validator checks the distributable manifests and layouts.
 
 Updater checks cover release/version selection, package identities, SHA-256

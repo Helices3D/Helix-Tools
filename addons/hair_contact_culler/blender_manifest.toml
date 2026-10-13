@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "hair_contact_culler"
-version = "0.4.1"
+version = "0.5.0"
 name = "Hair Contact Culler"
 tagline = "Trim curve hair from garment contact to tip"
 maintainer = "Helices3D"
@@ -11,5 +11,5 @@ blender_version_max = "5.2.3"
 license = ["SPDX:GPL-3.0-or-later"]
 
 [permissions]
-files = "Download and install verified updates; back up older versions"
+files = "Save sidebar choices and verified update backups"
 network = "Check GitHub releases and install verified Helix tool updates"

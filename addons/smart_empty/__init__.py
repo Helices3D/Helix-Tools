@@ -4,7 +4,7 @@
 bl_info = {
     "name": "Smart Empty",
     "author": "Gemini, Helices3D",
-    "version": (2, 2, 1),
+    "version": (2, 3, 0),
     "blender": (5, 2, 2),
     "location": "3D View > Sidebar > Helix Tools > Smart Empty",
     "description": "Create independent object or bone anchors and manage them per rig",
@@ -26,10 +26,11 @@ from bpy.props import (
 from mathutils import Matrix
 
 from ._ui import section, setup_layout
-from ._updates import create_updater
+from ._updates import create_updater, sidebar as _sidebar
 
 
 _UPDATER = create_updater(__package__, __file__)
+_SIDEBAR_OWNER = object()
 
 
 _BONE_ID_KEY = "_helix_smart_empty_bone_id"
@@ -546,6 +547,13 @@ class SMART_EMPTY_PT_panel(bpy.types.Panel):
     bl_category = 'Helix Tools'
     bl_order = 20
 
+    bl_parent_id = _sidebar.ROOT_PANEL_ID
+    bl_options = {"DEFAULT_CLOSED"}
+
+    @classmethod
+    def poll(cls, context):
+        return _sidebar.visible("smart_empty", context)
+
     def draw(self, context):
         layout = self.layout
         setup_layout(layout)
@@ -640,6 +648,7 @@ def register():
             raise RuntimeError("Disable the other Smart Empty copy before enabling Helix Smart Empty")
     try:
         _UPDATER.register()
+        _sidebar.acquire("smart_empty", _SIDEBAR_OWNER)
         for cls in classes:
             bpy.utils.register_class(cls)
             _registered_classes.append(cls)
@@ -661,6 +670,7 @@ def unregister():
     for cls in reversed(_registered_classes):
         bpy.utils.unregister_class(cls)
     _registered_classes.clear()
+    _sidebar.release(_SIDEBAR_OWNER)
 
 
 if __name__ == "__main__":
