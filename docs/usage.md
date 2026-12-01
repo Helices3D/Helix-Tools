@@ -92,7 +92,7 @@ button that opens this section.
 **Main area**
 
 - **Format** chooses **Sec + Frames** or **Timestamp**.
-- **Seconds + Extra Frames** accepts elapsed whole seconds plus extra frames. Frame
+- **Seconds** and **Extra Frames** accept elapsed whole seconds plus extra frames. Frame
   overflow is allowed without losing frames at fractional rates.
 - **Timestamp** accepts `SS.mmm`, `MM:SS.mmm`, or `HH:MM:SS.mmm`, including
   negative values. These are elapsed timestamps, not SMPTE/drop-frame labels.
@@ -106,7 +106,7 @@ button that opens this section.
 
 **Options** (closed by default): **Scene Frame Rate** (or a fractional **Frame
 Rate** override, using `fps / fps_base` otherwise) and **Outside Range**, which
-allows, clamps, or cancels a jump that lands outside the scene's frame range.
+allows (**Allow**), clamps (**Clamp to Range**), or cancels (**Cancel Jump**) a jump that lands outside the scene's frame range.
 
 **Behavior**
 
@@ -115,7 +115,7 @@ allows, clamps, or cancels a jump that lands outside the scene's frame range.
 - Jumps add no undo steps.
 - Errors are specific. A frame-rate problem says so (for example "Frame rate must
   be above 0") instead of reading "Invalid time input".
-- With **Outside Range** set to Cancel, a jump past the range leaves the playhead
+- With **Outside Range** set to **Cancel Jump**, a jump past the range leaves the playhead
   where it was and the status reads "jump cancelled".
 
 Conversion rounds elapsed time to the nearest whole frame; exact half frames round
@@ -358,7 +358,7 @@ menu and `?`.
   Blender's object selection; checked objects are included by default, and their
   choices are saved in the `.blend`.
 - Cages sit in collapsible groups for the models they affect. Groups follow
-  deformation links such as Mesh Deform and Surface Deform, then combines meshes
+  deformation links such as Mesh Deform and Surface Deform, then combine meshes
   belonging to the same rig. A cage affecting multiple models appears once under
   **Shared Models**; unattached cages appear under **Ungrouped**. Collapsing a
   group does not exclude its checked cages from batch actions.
@@ -416,7 +416,7 @@ ratio is retained apart from rounding odd pixel dimensions.
 
 **Main area**
 
-- **Textures ≥ (px)** sets the threshold.
+- **Textures ≥** sets the threshold.
 - **Create Half-Size Copies** (renamed in 1.2.0) locates eligible images
   referenced by the current scene, writes independent smaller image files,
   records each original/alternative pair, and switches its references to the

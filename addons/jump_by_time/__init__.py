@@ -183,8 +183,8 @@ def _init_props():
     scene.jbt_input_mode = EnumProperty(
         name="Input Format",
         items=(
-            ("SECONDS_FRAMES", "Seconds + Frames", "Elapsed whole seconds plus additional frames"),
-            ("TIMESTAMP", "Elapsed Timestamp", "Elapsed seconds as SS.mmm, MM:SS.mmm, or HH:MM:SS.mmm"),
+            ("SECONDS_FRAMES", "Sec + Frames", "Seconds plus extra frames: elapsed whole seconds plus additional frames"),
+            ("TIMESTAMP", "Timestamp", "Elapsed timestamp: elapsed seconds as SS.mmm, MM:SS.mmm, or HH:MM:SS.mmm"),
         ),
         default="SECONDS_FRAMES",
     )
