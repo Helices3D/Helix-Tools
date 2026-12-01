@@ -12,13 +12,14 @@ bl_info = {
 
 import json
 import math
+import re
 
 import bpy
 from bpy.props import EnumProperty, FloatProperty, IntProperty, PointerProperty
 from mathutils import Vector
 
-from ._updates.ui import section, setup_layout
-from ._updates import create_updater, sidebar as _sidebar
+from ._updates.ui import primary, section, setup_layout, status, tool_header
+from ._updates import create_updater, scene_cache, sidebar as _sidebar
 
 _PACKAGE = __package__.rsplit(".", 1)[-1]
 
@@ -260,10 +261,59 @@ def _intersects_camera(obj, depsgraph, limits):
 
 
 def _range(scene):
-    settings = scene.camera_cull_settings
-    if settings.scope == "PREVIEW":
+    """The scanned frames: Blender's own preview-range toggle decides (the legacy ``scope`` is ignored)."""
+    if scene.use_preview_range:
         return scene.frame_preview_start, scene.frame_preview_end
     return scene.frame_start, scene.frame_end
+
+
+def _cached_group(scene):
+    """Draw-time lookup of the scene's results; only the collection NAME is cached."""
+    name = scene_cache.get(scene, "camera_timeline_culler.group",
+                           lambda: getattr(_scene_group(scene), "name", None))
+    return bpy.data.collections.get(name) if name else None
+
+
+def _cached_group_error(scene, group):
+    if group is None:
+        return None
+    return scene_cache.get(scene, f"camera_timeline_culler.group_error:{group.name}",
+                           lambda: _group_error(group, scene))
+
+
+def _camera_spans(scene, start, end):
+    """Camera objects (or None) that cover frames start..end, as (first, last, camera) spans."""
+    cuts = sorted((marker.frame, marker.camera) for marker in scene.timeline_markers
+                  if marker.camera is not None)
+    spans = []
+    if not cuts:
+        return [(start, end, scene.camera)]
+    if cuts[0][0] > start:
+        spans.append((start, min(end, cuts[0][0] - 1), scene.camera))
+    for index, (frame, camera) in enumerate(cuts):
+        last = cuts[index + 1][0] - 1 if index + 1 < len(cuts) else end
+        first = max(frame, start)
+        last = min(last, end)
+        if first <= last:
+            spans.append((first, last, camera))
+    return spans
+
+
+def scan_blocker(scene):
+    """The first reason a scan can't run, or None."""
+    start, end = _range(scene)
+    if start <= end:
+        spans = _camera_spans(scene, start, end)
+        missing = [(first, last) for first, last, camera in spans if camera is None]
+        if missing:
+            first, last = missing[0]
+            return (f"No camera on frame {first}" if first == last
+                    else f"No camera on frames {first}–{last}")
+        if any(camera.type == "CAMERA" and camera.data.type == "PANO" for _, _, camera in spans):
+            return "Panoramic cameras can't be scanned"
+    if scene.render.use_multiview:
+        return "Multiview isn't supported"
+    return None
 
 
 def _samples(scene, substeps):
@@ -357,6 +407,14 @@ class OBJECT_OT_camera_cull_timeline(bpy.types.Operator):
         if context.mode != "OBJECT":
             cls.poll_message_set("Switch to Object Mode to scan the scene")
             return False
+        reason = scan_blocker(context.scene)
+        if reason:
+            cls.poll_message_set(reason)
+            return False
+        error = _cached_group_error(context.scene, _cached_group(context.scene))
+        if error:
+            cls.poll_message_set(error)
+            return False
         return True
 
     def execute(self, context):
@@ -366,8 +424,9 @@ class OBJECT_OT_camera_cull_timeline(bpy.types.Operator):
         if start > end:
             self.report({"ERROR"}, "Scan start must not exceed scan end")
             return {"CANCELLED"}
-        if scene.camera is None and not any(marker.camera for marker in scene.timeline_markers):
-            self.report({"ERROR"}, "Assign a scene camera or a camera to a timeline marker")
+        blocker = scan_blocker(scene)
+        if blocker:
+            self.report({"ERROR"}, blocker)
             return {"CANCELLED"}
         group = _scene_group(scene)
         error = _group_error(group, scene)
@@ -496,7 +555,6 @@ class OBJECT_OT_camera_cull_timeline(bpy.types.Operator):
         scene["camera_cull_last_range"] = f"{start}-{end}"
         scene["camera_cull_last_culled"] = len(remaining)
         scene["camera_cull_last_cameras"] = ", ".join(sorted(cameras))
-        scene["camera_cull_last_scope"] = settings.scope
         protected = len(objects) - len(remaining)
         self.report({"INFO"}, f"Hidden {len(remaining)} objects; retained {protected}; sampled {sampled} times")
         return {"FINISHED"}
@@ -505,7 +563,7 @@ class OBJECT_OT_camera_cull_timeline(bpy.types.Operator):
 class OBJECT_OT_camera_cull_toggle(bpy.types.Operator):
     bl_idname = "object.camera_cull_toggle"
     bl_label = "Compare Full / Culled"
-    bl_description = "Toggle this scene's cull collection in both viewport and render"
+    bl_description = "Show the full or the culled scene in the viewport; renders stay culled until you restore collections"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
@@ -517,8 +575,8 @@ class OBJECT_OT_camera_cull_toggle(bpy.types.Operator):
         if error:
             self.report({"ERROR"}, error)
             return {"CANCELLED"}
-        show_full = group.hide_viewport or group.hide_render
-        group.hide_viewport = group.hide_render = not show_full
+        show_full = group.hide_viewport
+        group.hide_viewport = not show_full
         self.report({"INFO"}, "Full scene shown" if show_full else "Culled scene shown")
         return {"FINISHED"}
 
@@ -574,61 +632,43 @@ class VIEW3D_PT_camera_cull_timeline(bpy.types.Panel):
     def poll(cls, context):
         return _sidebar.visible("camera_timeline_culler", context)
 
+    def draw_header_preset(self, context):
+        tool_header(self.layout, docs="docs/usage.md#camera-timeline-culler")
+
     def draw(self, context):
         layout = self.layout
         setup_layout(layout)
         scene, settings = context.scene, context.scene.camera_cull_settings
         start, end = _range(scene)
         camera_cuts = sum(marker.camera is not None for marker in scene.timeline_markers)
-        has_camera = scene.camera is not None or bool(camera_cuts)
-        group = _scene_group(scene)
-        error = _group_error(group, scene)
-        scan = section(layout, "Camera Scan", icon="VIEW_CAMERA", package=_PACKAGE, section_id="sampling")
-        if scan is not None:
-            scan.prop(scene, "camera", text="Camera")
-            scan.prop(settings, "scope", text="Range")
-            scan.label(text=f"Frames {start}–{end}")
-            if start <= end:
-                scan.label(text=f"Up to {(end - start) * settings.substeps + 1:,} samples")
-            else:
-                scan.label(text="Start frame is after end frame", icon="ERROR")
-            if camera_cuts:
-                scan.label(text=f"Camera cuts: {camera_cuts}", icon="VIEW_CAMERA")
-            if settings.scope == "PREVIEW":
-                scan.label(text="Outside preview range is ignored", icon="ERROR")
-            if not has_camera:
-                scan.label(text="Choose a camera to begin", icon="INFO")
-            elif error:
-                scan.label(text="Resolve existing results first", icon="ERROR")
-            action = scan.column()
-            action.enabled = has_camera and start <= end and error is None
-            action.scale_y = 1.25
-            action.operator("object.camera_cull_timeline", icon="VIEWZOOM")
-        sampling = section(layout, "Sampling Options", icon="SETTINGS", package=_PACKAGE, section_id="sampling_options", default_closed=True)
+        group = _cached_group(scene)
+        error = _cached_group_error(scene, group)
+        blocker = scan_blocker(scene)
+        row = layout.row(align=True)
+        row.prop(scene, "camera", text="Camera")
+        if camera_cuts:
+            row.label(text=f"{camera_cuts} camera cut{'s' if camera_cuts != 1 else ''}")
+        layout.label(text=f"Frames {start}–{end}" + (" · preview range" if scene.use_preview_range else ""))
+        warning = blocker or error or ("Start frame is after end frame" if start > end else None)
+        if warning:
+            layout.label(text=warning, icon="ERROR")
+        primary(layout, "object.camera_cull_timeline", enabled=warning is None)
+        if group is not None and error is None:
+            summary = f"{len(group.objects)} objects culled"
+            last = scene.get("camera_cull_last_range")
+            match = re.fullmatch(r"(-?\d+)-(-?\d+)", last) if isinstance(last, str) else None
+            if match:
+                summary += f" · last scan {match.group(1)}–{match.group(2)}"
+            status(layout, summary)
+            culled_view = group.hide_viewport
+            row = layout.row(align=True)
+            row.operator("object.camera_cull_toggle", text="Show Full Scene" if culled_view else "Show Culled Scene",
+                         icon="HIDE_OFF" if culled_view else "HIDE_ON")
+            row.operator("object.camera_cull_restore", icon="LOOP_BACK")
+        sampling = section(layout, "Options", icon="SETTINGS", package=_PACKAGE, section_id="sampling_options", default_closed=True)
         if sampling is not None:
             sampling.prop(settings, "tolerance", text="Margin", slider=True)
             sampling.prop(settings, "substeps", text="Samples")
-        if group is not None:
-            results = section(layout, "Results", icon="OUTLINER_COLLECTION", package=_PACKAGE, section_id="results")
-            if results is not None:
-                if error:
-                    results.label(text="Shared or unrelated content", icon="ERROR")
-                    results.label(text="Separate before changing results")
-                else:
-                    culled_view = group.hide_viewport or group.hide_render
-                    results.label(text=f"{len(group.objects)} culled objects")
-                    results.label(text="Showing culled scene" if culled_view else "Showing full scene")
-                    results.operator("object.camera_cull_toggle", text="Show Full Scene" if culled_view else "Show Culled Scene",
-                                     icon="HIDE_OFF" if culled_view else "HIDE_ON")
-                    results.operator("object.camera_cull_restore", text="Restore Collections", icon="LOOP_BACK")
-        if "camera_cull_last_samples" in scene:
-            layout.label(text=f"Last scan: {scene['camera_cull_last_samples']:,} samples ({scene['camera_cull_last_range']})")
-        help_box = section(layout, "About", icon="INFO", package=_PACKAGE, section_id="about", default_closed=True)
-        if help_box is not None:
-            help_box.label(text="Reversible; no visibility keyframes")
-            help_box.label(text="Rescan after camera or scene changes")
-            help_box.label(text="Shared, instanced and uncertain bounds stay")
-            help_box.label(text="Check reflections, shadows and motion blur")
 
 
 CLASSES = (CameraCullSettings, OBJECT_OT_camera_cull_timeline, OBJECT_OT_camera_cull_toggle,

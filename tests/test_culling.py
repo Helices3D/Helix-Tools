@@ -55,7 +55,8 @@ class CameraCullingTests(unittest.TestCase):
         self.assertTrue(group.hide_viewport and group.hide_render)
         self.assertEqual((self.scene.frame_current, self.scene.frame_subframe), (2, 0.25))
         self.assertEqual(bpy.ops.object.camera_cull_toggle(), {"FINISHED"})
-        self.assertFalse(group.hide_viewport or group.hide_render)
+        self.assertFalse(group.hide_viewport)
+        self.assertTrue(group.hide_render)
         self.assertEqual(bpy.ops.object.camera_cull_toggle(), {"FINISHED"})
         self.assertTrue(group.hide_viewport and group.hide_render)
         self.assertEqual(bpy.ops.object.camera_cull_restore(), {"FINISHED"})
@@ -280,14 +281,59 @@ class CameraCullingTests(unittest.TestCase):
         original_camera = self.scene.camera
         self.assertEqual(set(self.scan().objects), set())
         self.assertEqual(self.scene.camera, original_camera)
-        self.scene.camera_cull_settings.scope = "PREVIEW"
+        self.scene.use_preview_range = True
         self.scene.frame_preview_start, self.scene.frame_preview_end = 1, 3
         group = self.scan()
         self.assertEqual(set(group.objects), {late})
         self.assertEqual(self.scene["camera_cull_last_range"], "1-3")
         self.camera.data.type = "PANO"
-        self.assertEqual(set(self.scan().objects), set())
+        self.assertEqual(culler.scan_blocker(self.scene), "Panoramic cameras can't be scanned")
+        self.assertFalse(bpy.ops.object.camera_cull_timeline.poll())
         self.assertIn(early, self.scene.objects.values())
+
+    def test_range_follows_the_scene_preview_toggle(self):
+        s = self.scene
+        s.use_preview_range = True
+        s.frame_start, s.frame_end, s.frame_preview_start, s.frame_preview_end = 1, 100, 20, 40
+        s.camera_cull_settings.scope = "PREVIEW"  # legacy value is ignored
+        s.use_preview_range = False
+        self.assertEqual(culler._range(s), (1, 100))
+        s.use_preview_range = True
+        self.assertEqual(culler._range(s), (20, 40))
+
+    def test_compare_toggle_keeps_renders_culled(self):
+        self.cube("Outside", 20)
+        group = self.scan()
+        bpy.ops.object.camera_cull_toggle()
+        self.assertFalse(group.hide_viewport)
+        self.assertTrue(group.hide_render)
+
+    def test_scan_blocker_reasons(self):
+        s = self.scene
+        self.assertIsNone(culler.scan_blocker(s))
+        s.camera = None
+        self.assertEqual(culler.scan_blocker(s), "No camera on frames 1–5")
+        s.timeline_markers.new("Cut", frame=3).camera = self.camera
+        s.camera = None
+        self.assertEqual(culler.scan_blocker(s), "No camera on frames 1–2")
+        s.timeline_markers[0].frame = 5
+        s.camera = None
+        self.assertEqual(culler.scan_blocker(s), "No camera on frames 1–4")
+        s.frame_end = 1
+        self.assertEqual(culler.scan_blocker(s), "No camera on frame 1")
+        s.frame_end = 5
+        s.camera = self.camera
+        self.assertIsNone(culler.scan_blocker(s))
+        self.camera.data.type = "PANO"
+        self.assertEqual(culler.scan_blocker(s), "Panoramic cameras can't be scanned")
+        self.camera.data.type = "PERSP"
+        s.render.use_multiview = True
+        self.assertEqual(culler.scan_blocker(s), "Multiview isn't supported")
+
+    def test_scan_poll_explains_the_blocker(self):
+        self.assertTrue(bpy.ops.object.camera_cull_timeline.poll())
+        self.scene.render.use_multiview = True
+        self.assertFalse(bpy.ops.object.camera_cull_timeline.poll())
 
     def test_failed_scan_restores_existing_results_and_exact_frame(self):
         obj = self.cube("Outside", 20)
@@ -304,7 +350,8 @@ class CameraCullingTests(unittest.TestCase):
                 bpy.ops.object.camera_cull_timeline()
         self.assertEqual((self.scene.frame_current, self.scene.frame_subframe), (3, 0.75))
         self.assertEqual(culler._snapshot(obj), before)
-        self.assertFalse(group.hide_viewport or group.hide_render)
+        self.assertFalse(group.hide_viewport)
+        self.assertTrue(group.hide_render)
 
     def test_save_reopen_restore_and_deleted_collection_fallback(self):
         obj = self.cube("Outside", 20)

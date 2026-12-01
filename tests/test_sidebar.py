@@ -65,7 +65,7 @@ BASELINE_CONTROLS = {
          "object.smart_empty_rig_visibility", "object.smart_empty_select"},
     ),
     "camera_timeline_culler": (
-        {"scope", "tolerance", "substeps"},
+        {"tolerance", "substeps"},
         {"object.camera_cull_timeline", "object.camera_cull_toggle", "object.camera_cull_restore"},
     ),
     "area_light_shadow_control": (
@@ -695,6 +695,11 @@ class SidebarDrawTests(unittest.TestCase):
         group.objects.link(unrelated)
         self.assertFalse(scan_available())
 
+    def test_only_options_section_remains(self):
+        self.camera_results()
+        trace = self.draw(self.panels["camera_timeline_culler"][0], mode="defaults")
+        self.assertEqual([h[1] for h in trace.headers], ["Options"])
+
     def test_hair_before_build_preserves_ids_and_later_build_section(self):
         self.hair()
         panel = self.panels["hair_contact_culler"][0]
@@ -730,8 +735,9 @@ class SidebarDrawTests(unittest.TestCase):
         group = self.camera_results()
         panel = self.panels["camera_timeline_culler"][0]
         opened = self.assert_closed_draws(panel)
-        self.assertIn("Results", [title for _, title, _ in opened.headers])
-        self.scene.camera_cull_settings.scope = "PREVIEW"
+        self.assertEqual([title for _, title, _ in opened.headers], ["Options"])
+        self.assertTrue(any(c["identifier"] == "object.camera_cull_restore" for c in opened.controls))
+        self.scene.camera_cull_settings.scope = "PREVIEW"  # legacy value, ignored
         self.scene.use_preview_range = True
         self.scene.frame_preview_start, self.scene.frame_preview_end = 2, 3
         unrelated = bpy.data.objects.new("Unrelated result content", None)
