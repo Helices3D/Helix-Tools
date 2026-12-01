@@ -17,7 +17,7 @@ from types import ModuleType
 import bpy
 from bpy.props import BoolProperty, PointerProperty
 
-from . import ui
+from . import scene_cache, ui
 
 
 RUNTIME_KEY = "_helix_tools_sidebar_runtime_v1"
@@ -300,6 +300,12 @@ def acquire(tool_id, owner_token):
         raise RuntimeError("Another copy of this Helix sidebar tool is already enabled")
     if not state.owners:
         _register_shared(state)
+        try:
+            scene_cache.install()
+        except Exception:
+            scene_cache.uninstall()
+            _unregister_shared(state)
+            raise
     elif (len(state.registered_classes) != 3
           or any(_registered_class(cls) is not cls for cls in state.classes)
           or bpy.types.WindowManager.__dict__.get(SETTINGS_PROPERTY) is not state.owned_property):
@@ -314,4 +320,5 @@ def release(owner_token):
         return
     if len(state.owners) == 1:
         _unregister_shared(state)
+        scene_cache.uninstall()
     del state.owners[owner_token]
