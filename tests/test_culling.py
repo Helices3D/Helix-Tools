@@ -313,27 +313,39 @@ class CameraCullingTests(unittest.TestCase):
         self.assertIsNone(culler.scan_blocker(s))
         s.camera = None
         self.assertEqual(culler.scan_blocker(s), "No camera on frames 1–5")
-        s.timeline_markers.new("Cut", frame=3).camera = self.camera
-        s.camera = None
-        self.assertEqual(culler.scan_blocker(s), "No camera on frames 1–2")
-        s.timeline_markers[0].frame = 5
-        s.camera = None
-        self.assertEqual(culler.scan_blocker(s), "No camera on frames 1–4")
         s.frame_end = 1
         self.assertEqual(culler.scan_blocker(s), "No camera on frame 1")
         s.frame_end = 5
         s.camera = self.camera
-        self.assertIsNone(culler.scan_blocker(s))
         self.camera.data.type = "PANO"
         self.assertEqual(culler.scan_blocker(s), "Panoramic cameras can't be scanned")
         self.camera.data.type = "PERSP"
         s.render.use_multiview = True
         self.assertEqual(culler.scan_blocker(s), "Multiview isn't supported")
 
+    def test_scan_blocker_mirrors_marker_camera_switching(self):
+        s = self.scene
+        bpy.ops.object.camera_add(location=(0, 0, 0))
+        marker_camera = bpy.context.object
+        s.timeline_markers.new("Cut", frame=3).camera = marker_camera
+        s.camera = None
+        self.assertIsNone(culler.scan_blocker(s))  # frames before the first marker use its camera
+        s.camera = self.camera
+        marker_camera.data.type = "PANO"
+        self.assertEqual(culler.scan_blocker(s), "Panoramic cameras can't be scanned")
+        marker_camera.hide_render = True  # Blender ignores it, so scene.camera is used
+        self.assertIsNone(culler.scan_blocker(s))
+        s.camera = None
+        self.assertEqual(culler.scan_blocker(s), "No camera on frames 1–5")
+
     def test_scan_poll_explains_the_blocker(self):
         self.assertTrue(bpy.ops.object.camera_cull_timeline.poll())
         self.scene.render.use_multiview = True
         self.assertFalse(bpy.ops.object.camera_cull_timeline.poll())
+        self.assertEqual(culler.scan_blocker(self.scene), "Multiview isn't supported")
+        self.scene.render.use_multiview = False
+        with mock.patch.object(culler, "_range", return_value=(5, 1)):  # Blender clamps the real props
+            self.assertFalse(bpy.ops.object.camera_cull_timeline.poll())
 
     def test_failed_scan_restores_existing_results_and_exact_frame(self):
         obj = self.cube("Outside", 20)

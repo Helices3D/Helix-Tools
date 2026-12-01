@@ -281,18 +281,24 @@ def _cached_group_error(scene, group):
                            lambda: _group_error(group, scene))
 
 
+def _marker_cuts(scene):
+    """Usable marker cameras, earliest first (Blender skips cameras hidden in render)."""
+    return sorted(((marker.frame, marker.camera) for marker in scene.timeline_markers
+                   if marker.camera is not None and not marker.camera.hide_render),
+                  key=lambda cut: cut[0])
+
+
 def _camera_spans(scene, start, end):
-    """Camera objects (or None) that cover frames start..end, as (first, last, camera) spans."""
-    cuts = sorted((marker.frame, marker.camera) for marker in scene.timeline_markers
-                  if marker.camera is not None)
-    spans = []
+    """(first, last, camera) spans for start..end, mirroring Blender's camera switching:
+    the latest marker camera at or before a frame wins, frames before the first marker use
+    the first marker's camera, and scene.camera is used only when no marker camera is usable."""
+    cuts = _marker_cuts(scene)
     if not cuts:
         return [(start, end, scene.camera)]
-    if cuts[0][0] > start:
-        spans.append((start, min(end, cuts[0][0] - 1), scene.camera))
+    spans = []
     for index, (frame, camera) in enumerate(cuts):
+        first = start if index == 0 else max(frame, start)
         last = cuts[index + 1][0] - 1 if index + 1 < len(cuts) else end
-        first = max(frame, start)
         last = min(last, end)
         if first <= last:
             spans.append((first, last, camera))
@@ -410,6 +416,10 @@ class OBJECT_OT_camera_cull_timeline(bpy.types.Operator):
         reason = scan_blocker(context.scene)
         if reason:
             cls.poll_message_set(reason)
+            return False
+        start, end = _range(context.scene)
+        if start > end:
+            cls.poll_message_set("Start frame is after end frame")
             return False
         error = _cached_group_error(context.scene, _cached_group(context.scene))
         if error:
@@ -640,7 +650,7 @@ class VIEW3D_PT_camera_cull_timeline(bpy.types.Panel):
         setup_layout(layout)
         scene, settings = context.scene, context.scene.camera_cull_settings
         start, end = _range(scene)
-        camera_cuts = sum(marker.camera is not None for marker in scene.timeline_markers)
+        camera_cuts = len(_marker_cuts(scene))
         group = _cached_group(scene)
         error = _cached_group_error(scene, group)
         blocker = scan_blocker(scene)
