@@ -14,6 +14,9 @@ from unittest import mock
 import bpy
 import area_light_shadow_control as addon
 
+# Saved in users' .blend files; a rename would orphan every existing baseline.
+BASELINE_KEY = "_area_light_shadow_control_baseline_v1"
+
 
 class LightingTests(unittest.TestCase):
     @classmethod
@@ -55,8 +58,114 @@ class LightingTests(unittest.TestCase):
         self.settings.scope = 'COLLECTIONS'
         self.settings.collections.add().collection = self.included
 
+    def two_lights_sharing_data(self, one_outside_scope):
+        """Two area lights on one datablock, Collections scope; the second may sit outside it."""
+        self.choose_collection()
+        first = self.light("Shared first")
+        second = self.light("Shared second", data=first.data,
+                            collection=self.excluded if one_outside_scope else self.nested)
+        return first, second
+
+    def collection_scope_with_one_light_outside(self):
+        """One light inside the chosen collection and one outside it, Collections scope."""
+        self.choose_collection()
+        return self.light("Inside"), self.light("Outside", collection=self.excluded)
+
     def assertNear(self, actual, expected):
         self.assertAlmostEqual(actual, expected, delta=max(1e-10, abs(expected) * 1e-5))
+
+    def test_set_baseline_waits_for_zero_reduction(self):
+        self.settings.size_reduction = 1.0
+        self.assertFalse(bpy.ops.alsc.capture_sizes.poll())
+        self.settings.size_reduction = 0.0
+        self.assertTrue(bpy.ops.alsc.capture_sizes.poll())
+
+    def test_set_baseline_explains_why_it_is_disabled(self):
+        self.settings.size_reduction = 1.0
+        with mock.patch.object(addon.ALSC_OT_capture, "poll_message_set") as message:
+            self.assertFalse(addon.ALSC_OT_capture.poll(bpy.context))
+        message.assert_called_once_with("Set Reduction to 0 first")
+
+    def test_refresh_at_zero_neither_captures_nor_splits(self):
+        a, b = self.two_lights_sharing_data(one_outside_scope=True)
+        bpy.ops.alsc.refresh_sizes()
+        self.assertIs(a.data, b.data)
+        self.assertNotIn(BASELINE_KEY, a.data)
+
+    def test_zero_reduction_paths_leave_lights_without_baselines_alone(self):
+        a, b = self.two_lights_sharing_data(one_outside_scope=True)
+        lights = len(bpy.data.lights)
+        self.settings.minimum_size = 0.5
+        bpy.ops.alsc.restore_sizes()
+        self.settings.size_light_types = 'ALL3'
+        self.settings.scope = 'ALL'
+        bpy.ops.alsc.refresh_sizes()
+        self.assertIs(a.data, b.data)
+        self.assertNotIn(BASELINE_KEY, a.data)
+        self.assertEqual(len(bpy.data.lights), lights)
+        self.assertNear(a.data.size, 2)
+
+    def test_lights_with_baselines_still_restore_at_zero(self):
+        area = self.light("Area")
+        self.settings.size_reduction = 2
+        self.assertNear(area.data.size, 0.5)
+        self.settings.size_reduction = 0
+        self.assertNear(area.data.size, 2)
+        self.assertNear(area.data.size_y, 4)
+        self.assertIn(BASELINE_KEY, area.data)
+
+    def test_shadow_detail_ignores_legacy_entire_scene_override(self):
+        inside, outside = self.collection_scope_with_one_light_outside()
+        self.settings.shadow_scope = "ALL"                             # legacy value
+        self.settings.shadow_casting = "OFF"
+        bpy.ops.alsc.apply_shadows()
+        self.assertTrue(outside.data.use_shadow)
+        self.assertFalse(inside.data.use_shadow)
+
+    def test_restore_startup_poll_reads_no_files(self):
+        # Blender prints and swallows exceptions raised inside poll(), so also
+        # check that no disk access was attempted at all.
+        disk = AssertionError("disk read in poll")
+        with mock.patch("pathlib.Path.exists", side_effect=disk) as exists, \
+                mock.patch("pathlib.Path.is_file", side_effect=disk) as is_file, \
+                mock.patch.object(addon, "_startup_paths", side_effect=disk) as paths:
+            bpy.ops.alsc.restore_previous_startup.poll()
+        exists.assert_not_called()
+        is_file.assert_not_called()
+        paths.assert_not_called()
+
+    def test_restore_startup_availability_is_cached_and_refreshed(self):
+        with mock.patch.object(addon, "_startup_paths", side_effect=ValueError("no config")):
+            addon._startup_load_post(None)
+        self.assertFalse(addon.startup_restore_available())
+        self.assertFalse(bpy.ops.alsc.restore_previous_startup.poll())
+        receipt = mock.Mock()
+        receipt.is_file.return_value = True
+        with mock.patch.object(addon, "_startup_paths", return_value=(None, None, receipt)):
+            addon._startup_load_post(None)
+            self.assertTrue(addon.startup_restore_available())
+            self.assertTrue(bpy.ops.alsc.restore_previous_startup.poll())
+            receipt.is_file.return_value = False
+            with mock.patch.object(addon, "_restore_startup", side_effect=ValueError("simulated")):
+                addon.ALSC_OT_restore_startup.execute(mock.Mock(), bpy.context)
+        self.assertFalse(addon.startup_restore_available())
+        self.assertIn(addon._startup_load_post, bpy.app.handlers.load_post)
+
+    def test_startup_operators_confirm_in_one_line(self):
+        for cls, title, confirm in ((addon.ALSC_OT_save_startup, "Save Startup File?", "Save"),
+                                    (addon.ALSC_OT_restore_startup, "Restore Startup File?", "Restore")):
+            with self.subTest(operator=cls.bl_idname):
+                context = mock.Mock()
+                operator, event = mock.Mock(), mock.Mock()
+                cls.invoke(operator, context, event)
+                context.window_manager.invoke_confirm.assert_called_once()
+                args, kwargs = context.window_manager.invoke_confirm.call_args
+                self.assertEqual(args, (operator, event))
+                self.assertEqual(kwargs["title"], title)
+                self.assertEqual(kwargs["confirm_text"], confirm)
+                self.assertTrue(kwargs["message"])
+                self.assertNotIn("\n", kwargs["message"])
+                self.assertNotIn("draw", vars(cls))
 
     def test_nested_scope_and_noncompounding_stops(self):
         area = self.light("Area")
@@ -149,12 +258,21 @@ class LightingTests(unittest.TestCase):
         point = self.light("Point", 'POINT')
         self.settings.size_light_types = 'ALL3'
         self.settings.size_reduction = 2
+        # A reduced size can never become the new "original".
+        self.assertFalse(bpy.ops.alsc.capture_sizes.poll())
+        with self.assertRaises(RuntimeError):
+            bpy.ops.alsc.capture_sizes()
+        self.assertNear(addon._baseline(area.data)['x'], 2)
+        self.settings.size_reduction = 0
+        area.data.size, area.data.size_y = 0.5, 1
+        point.data.shadow_soft_size = 0.5
         self.assertEqual(bpy.ops.alsc.capture_sizes(), {'FINISHED'})
         self.assertNear(area.data.size, 0.5)
         self.assertNear(point.data.shadow_soft_size, 0.5)
         self.assertNear(self.settings.size_reduction, 0)
         self.settings.size_reduction = 1
         self.assertNear(area.data.size, 0.25)
+        self.assertNear(area.data.size_y, 0.5)
         self.assertNear(point.data.shadow_soft_size, 0.25)
 
     def test_shared_datablocks_isolate_excluded_aliases_and_keep_included_sharing(self):
@@ -260,7 +378,7 @@ class LightingTests(unittest.TestCase):
         self.settings.shadow_overblur = 7
         self.settings.shadow_jitter = False
         self.settings.shadow_casting = 'ON'
-        self.settings.shadow_scope = 'ALL'
+        self.settings.scope = 'ALL'
         bpy.ops.alsc.apply_shadows()
         for obj in lights:
             self.assertTrue(obj.data.use_shadow)
@@ -347,9 +465,14 @@ class LightingTests(unittest.TestCase):
         self.assertNear(outside.data.shadow_filter_radius, 3)
         self.assertEqual(self.settings.shadow_scope, 'ALL')
         self.assertEqual(self.settings.shadow_casting, 'OFF')
-        # The existing advanced action still follows its explicit ALL/OFF.
+        # Apply Shadow Detail follows its Casting setting and the Lights scope;
+        # the legacy saved "Entire Scene" target is ignored.
         bpy.ops.alsc.apply_shadows()
-        self.assertTrue(all(not obj.data.use_shadow for obj in (included, sun, outside)))
+        self.assertTrue(all(not obj.data.use_shadow for obj in (included, sun)))
+        self.assertNear(outside.data.shadow_filter_radius, 3)
+        # Scripts can still ask for every scene light explicitly.
+        bpy.ops.alsc.apply_shadows(every_scene_light=True)
+        self.assertFalse(outside.data.use_shadow)
         self.assertNear(outside.data.shadow_filter_radius, 0.8)
 
     def test_quick_shadow_shared_data_isolates_excluded_alias(self):
@@ -883,6 +1006,13 @@ class LightingTests(unittest.TestCase):
             def draw(self, context):
                 pass
 
+        class OTHER_MT_light_menu(bpy.types.Menu):
+            bl_idname = "ALSC_MT_more"
+            bl_label = "Foreign Light Menu"
+
+            def draw(self, context):
+                pass
+
         foreign_group = type("ALSC_CollectionItem", (bpy.types.PropertyGroup,), {})
 
         def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index=0):
@@ -894,6 +1024,7 @@ class LightingTests(unittest.TestCase):
         fixtures = (
             (OTHER_OT_refresh_sizes, bpy.types.Operator, "ALSC_OT_refresh_sizes"),
             (OTHER_PT_light_control, bpy.types.Panel, "VIEW3D_PT_alsc_main"),
+            (OTHER_MT_light_menu, bpy.types.Menu, "ALSC_MT_more"),
             (foreign_group, bpy.types.PropertyGroup, "ALSC_CollectionItem"),
             (foreign_list, bpy.types.UIList, "ALSC_UL_collections"),
         )

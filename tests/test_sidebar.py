@@ -71,7 +71,7 @@ BASELINE_CONTROLS = {
     "area_light_shadow_control": (
         {"scope", "collection", "size_light_types", "size_reduction", "minimum_size",
          "shadow_preset", "shadow_filter", "shadow_resolution", "absolute_resolution",
-         "shadow_jitter", "shadow_overblur", "shadow_scope", "shadow_casting", "viewport_jitter"},
+         "shadow_jitter", "shadow_overblur", "shadow_casting", "viewport_jitter"},
         {"alsc.collection_add", "alsc.collection_remove", "alsc.enable_eevee_shadows",
          "alsc.refresh_sizes", "alsc.status_details", "alsc.capture_sizes", "alsc.restore_sizes",
          "alsc.apply_shadows", "alsc.eevee_scene_quality", "alsc.restore_render_settings",
@@ -789,6 +789,7 @@ class SidebarDrawTests(unittest.TestCase):
                           if control["identifier"] == "cloth_tool_selected"}, set(cages))
 
     def test_lighting_scope_source_shadow_and_renderer_branches_do_not_mutate(self):
+        panel = self.modules["area_light_shadow_control"].VIEW3D_PT_alsc_main
         self.light()
         self.light("Sidebar Point", "POINT")
         self.light("Sidebar Spot", "SPOT")
@@ -803,19 +804,97 @@ class SidebarDrawTests(unittest.TestCase):
                         collection.objects.link(obj)
                 settings.collections.add().collection = collection
             with self.subTest(collection_scope_populated=populated):
-                self.assert_closed_draws(self.modules["area_light_shadow_control"].VIEW3D_PT_alsc_main)
+                self.assert_closed_draws(panel)
         for source_type in ("AREA", "POINT", "SPOT", "ALL3"):
             settings.size_light_types = source_type
             settings.size_reduction = 1.0
             settings.last_skipped = 2
             with self.subTest(source_type=source_type):
-                self.assert_closed_draws(self.modules["area_light_shadow_control"].VIEW3D_PT_alsc_sizes)
+                opened = self.assert_closed_draws(panel)
+                details = [c for c in opened.controls if c["identifier"] == "alsc.status_details"]
+                self.assertEqual({c["section"] for c in details}, {None, "menu:ALSC_MT_more"})
         settings.shadow_preset = "CRISP"
         for engine in ("BLENDER_EEVEE", "CYCLES"):
             self.scene.render.engine = engine
             with self.subTest(renderer=engine):
-                self.assert_closed_draws(self.modules["area_light_shadow_control"].VIEW3D_PT_alsc_shadows)
-        self.assert_closed_draws(self.modules["area_light_shadow_control"].VIEW3D_PT_alsc_scene)
+                self.assert_closed_draws(panel)
+        self.assertEqual(bpy.ops.alsc.eevee_scene_quality(), {"FINISHED"})
+        with self.subTest(render_preset="applied"):
+            opened = self.assert_closed_draws(panel)
+            restore = [c for c in opened.controls if c["identifier"] == "alsc.restore_render_settings"]
+            self.assertTrue(restore and all(c["available"] for c in restore))
+
+    def test_one_panel_two_closed_sections(self):
+        panels = self.panels["area_light_shadow_control"]
+        self.assertEqual([p.__name__ for p in panels], ["VIEW3D_PT_alsc_main"])
+        trace = self.draw(panels[0], mode="defaults")
+        self.assertEqual([h[1] for h in trace.headers], ["Shadow Detail", "Render Preset"])
+        self.assertTrue(all(default for _, default in trace.panels))
+
+    def test_light_sections_keep_their_saved_ids(self):
+        trace = self.draw(self.panels["area_light_shadow_control"][0], mode="defaults")
+        self.assertEqual([identifier for identifier, _ in trace.panels], [
+            "helix_tools.area_light_shadow_control.shadow_detail",
+            "helix_tools.area_light_shadow_control.scene_quality",
+        ])
+
+    def test_maintenance_actions_live_in_the_more_menu(self):
+        self.light()
+        trace = self.draw(self.panels["area_light_shadow_control"][0])
+        menu = {c["identifier"] for c in trace.controls if c["section"] == "menu:ALSC_MT_more"}
+        self.assertEqual(menu, {"alsc.capture_sizes", "alsc.refresh_sizes", "minimum_size", "alsc.status_details"})
+
+    def test_light_layout_follows_spec_order_without_targets_control(self):
+        self.light()
+        trace = self.draw(self.panels["area_light_shadow_control"][0])
+
+        def identifiers(section):
+            return [c["identifier"] for c in trace.controls if c["section"] == section]
+
+        self.assertEqual(identifiers(None), [
+            "scope", "alsc.enable_eevee_shadows", "size_light_types", "size_reduction", "alsc.restore_sizes",
+        ])
+        self.assertIn(("label", "1 light", "NONE"), trace.root_calls)
+        self.assertEqual(trace.root_calls[-1], ("label", self.scene.area_light_shadow_control.last_status, "NONE"))
+        self.assertEqual(identifiers("helix_tools.area_light_shadow_control.shadow_detail"), [
+            "shadow_preset", "shadow_filter", "shadow_resolution", "absolute_resolution",
+            "shadow_jitter", "shadow_overblur", "shadow_casting", "alsc.apply_shadows",
+        ])
+        self.assertEqual(identifiers("helix_tools.area_light_shadow_control.scene_quality"), [
+            "viewport_jitter", "alsc.eevee_scene_quality", "alsc.restore_render_settings",
+            "alsc.save_suggested_startup", "alsc.restore_previous_startup",
+        ])
+        self.assertIn(("label", "Startup File", "NONE"),
+                      trace.calls["helix_tools.area_light_shadow_control.scene_quality"])
+        self.assertNotIn("shadow_scope", {c["identifier"] for c in trace.controls})
+        self.assertEqual(identifiers("header"), ["wm.url_open"])
+        self.assertIn("menu:ALSC_MT_more", trace.extras)
+
+    def test_light_redraws_read_scope_counts_from_scene_cache(self):
+        addon = self.modules["area_light_shadow_control"]
+        panel = self.panels["area_light_shadow_control"][0]
+        settings = self.scene.area_light_shadow_control
+        self.light()
+
+        def count_label():
+            trace = self.draw(panel, mode="defaults")
+            return trace.root_calls[next(index for index, call in enumerate(trace.root_calls)
+                                         if call[:2] == ("prop", "scope")) + 1]
+
+        self.assertEqual(count_label(), ("label", "1 light", "NONE"))
+        with mock.patch.object(addon, "_object_scope",
+                               side_effect=AssertionError("Light Control redraws must not scan the scene")):
+            for mode in ("open", "closed", "defaults"):
+                self.draw(panel, mode=mode)
+        self.light("Second Sidebar Light", "POINT")
+        self.assertEqual(count_label(), ("label", "2 lights", "NONE"))
+        settings.scope = "COLLECTIONS"
+        self.assertEqual(count_label(), ("label", "0 lights", "NONE"))
+        collection = bpy.data.collections.new("Sidebar Count Collection")
+        self.scene.collection.children.link(collection)
+        settings.collections.add().collection = collection
+        collection.objects.link(bpy.data.objects["Sidebar Light"])
+        self.assertEqual(count_label(), ("label", "1 light", "NONE"))
 
     def test_smart_empty_pose_tracking_and_jump_invalid_input_support_closed_sections(self):
         bpy.ops.object.armature_add()

@@ -73,7 +73,7 @@ def _rna_identifier(cls):
     if issubclass(cls, bpy.types.Operator):
         namespace, name = cls.bl_idname.split(".", 1)
         return bpy.types.Operator, f"{namespace.upper()}_OT_{name}"
-    for base in (bpy.types.Panel, bpy.types.PropertyGroup, bpy.types.UIList):
+    for base in (bpy.types.Panel, bpy.types.Menu, bpy.types.PropertyGroup, bpy.types.UIList):
         if issubclass(cls, base):
             return base, cls.__dict__.get("bl_idname") or cls.__name__
     raise RuntimeError(f"Unsupported Helix Tools registration class: {cls.__name__}")
