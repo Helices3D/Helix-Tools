@@ -610,6 +610,23 @@ class SidebarDrawTests(unittest.TestCase):
                 self.assertTrue(controls, "The normal action requires opening optional settings")
                 self.assertTrue(any(control["available"] for control in controls))
 
+    def test_jump_panel_has_only_an_options_section(self):
+        trace = self.draw(self.panels["jump_by_time"][0], mode="defaults")
+        self.assertEqual(trace.panels, [("helix_tools.jump_by_time.timeline_mapping", True)])
+        self.assertEqual(trace.headers[0][1], "Options")
+
+    def test_jump_align_sits_in_main_area_as_an_icon_button(self):
+        controls = self.draw(self.panels["jump_by_time"][0], mode="defaults").controls
+        align = [c for c in controls if c["identifier"] == "jbt.align_offset"]
+        self.assertEqual([c["section"] for c in align], [None])
+        self.assertEqual(align[0]["text"], "")
+
+    def test_jump_main_area_ends_with_primary_then_status(self):
+        trace = self.draw(self.panels["jump_by_time"][0], mode="defaults")
+        main = [c["identifier"] for c in trace.controls if c["section"] is None]
+        self.assertEqual(main[-1], "jbt.jump_to_time")
+        self.assertEqual(trace.root_calls[-1][0], "label")
+
     def test_jump_primary_action_disables_invalid_input_without_requiring_mapping(self):
         panel = self.panels["jump_by_time"][0]
         self.scene.jbt_input_mode = "TIMESTAMP"

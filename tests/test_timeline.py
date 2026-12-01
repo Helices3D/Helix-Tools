@@ -5,6 +5,7 @@ from pathlib import Path
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import bpy
@@ -144,6 +145,74 @@ class TimelineTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.operator(bpy.ops.jbt.jump_to_time)
         self.assertEqual(self.scene.frame_current, 55)
+
+    def test_status_reports_the_specific_frame_rate_error(self):
+        with patch.object(timeline, "selected_fps", side_effect=ValueError("Frame rate must be above 0")):
+            self.assertEqual(timeline.status_line(self.scene), ("Frame rate must be above 0", "ERROR"))
+
+    def test_status_reports_invalid_timestamp_text(self):
+        self.scene.jbt_input_mode = "TIMESTAMP"
+        self.scene.jbt_timestamp = "nope"
+        text, icon = timeline.status_line(self.scene)
+        self.assertEqual(icon, "ERROR")
+        self.assertNotEqual(text, "Invalid time input")
+        self.assertIn("SS.mmm", text)
+
+    def test_status_shows_target_and_clamping(self):
+        self.scene.frame_end = 150
+        self.scene.render.fps, self.scene.render.fps_base = 30, 1.0
+        self.scene.jbt_offset, self.scene.jbt_seconds, self.scene.jbt_frames = 100, 2, 5
+        self.scene.jbt_range_policy = "ALLOW"
+        self.assertEqual(timeline.status_line(self.scene), ("\u2192 Frame 165 (outside playback range)", "INFO"))
+        self.scene.jbt_frames = 0
+        self.assertEqual(timeline.status_line(self.scene), ("\u2192 Frame 160 (outside playback range)", "INFO"))
+        self.scene.jbt_offset = 10
+        self.assertEqual(timeline.status_line(self.scene), ("\u2192 Frame 70", "NONE"))
+        self.scene.jbt_offset, self.scene.jbt_frames = 100, 5
+        self.scene.jbt_range_policy = "CLAMP"
+        self.assertEqual(timeline.status_line(self.scene), ("\u2192 Frame 150 (clamped from 165)", "NONE"))
+
+    def test_status_says_the_jump_is_cancelled_outside_the_range(self):
+        self.scene.jbt_offset, self.scene.jbt_seconds = 500, 0
+        self.scene.jbt_range_policy = "REJECT"
+        text, icon = timeline.status_line(self.scene)
+        self.assertEqual(icon, "ERROR")
+        self.assertIn("500", text)
+        self.assertIn("cancelled", text)
+
+    def test_editing_time_in_the_viewport_jumps(self):
+        self.scene.jbt_offset, self.scene.jbt_seconds = 100, 2
+        self.scene.jbt_range_policy = "ALLOW"
+        timeline._jump_on_edit(self.scene, SimpleNamespace(area=SimpleNamespace(type="VIEW_3D")))
+        self.assertEqual(self.scene.frame_current, 100 + 2 * round(timeline.effective_fps(self.scene)))
+
+    def test_edit_callback_ignores_other_areas_and_swallows_errors(self):
+        self.scene.frame_current = 1
+        self.scene.jbt_seconds = 3
+        for context in (SimpleNamespace(), SimpleNamespace(area=None), SimpleNamespace(area=SimpleNamespace(type="TEXT_EDITOR"))):
+            timeline._jump_on_edit(self.scene, context)
+            self.assertEqual(self.scene.frame_current, 1)
+        viewport = SimpleNamespace(area=SimpleNamespace(type="VIEW_3D"))
+        self.scene.jbt_input_mode = "TIMESTAMP"
+        self.scene.jbt_timestamp = "bad"
+        timeline._jump_on_edit(self.scene, viewport)
+        self.assertEqual(self.scene.frame_current, 1)
+        self.scene.jbt_input_mode = "SECONDS_FRAMES"
+        self.scene.jbt_offset, self.scene.jbt_seconds = 500, 0
+        self.scene.jbt_range_policy = "REJECT"
+        timeline._jump_on_edit(self.scene, viewport)
+        self.assertEqual(self.scene.frame_current, 1)
+
+    def test_setting_time_from_a_script_does_not_jump(self):
+        self.scene.frame_current = 1
+        self.scene.jbt_seconds = 3
+        self.scene.jbt_frames = 4
+        self.scene.jbt_timestamp = "00:00:05.000"
+        self.scene.jbt_offset = 50
+        self.assertEqual(self.scene.frame_current, 1)
+
+    def test_jump_adds_no_undo_step(self):
+        self.assertNotIn("UNDO", timeline.JBT_OT_jump.bl_options)
 
     def test_current_timestamp_formats_boundaries_and_negative_offsets(self):
         self.assertEqual(timeline.format_timestamp(3599.9996), "01:00:00.000")
