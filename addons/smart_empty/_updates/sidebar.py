@@ -17,6 +17,8 @@ from types import ModuleType
 import bpy
 from bpy.props import BoolProperty, PointerProperty
 
+from . import ui
+
 
 RUNTIME_KEY = "_helix_tools_sidebar_runtime_v1"
 ROOT_PANEL_ID = "HELIX_TOOLS_PT_main"
@@ -180,7 +182,6 @@ def _make_classes():
         bl_space_type = 'VIEW_3D'
         bl_region_type = 'UI'
         bl_category = "Helix Tools"
-        bl_options = {'DEFAULT_CLOSED'}
         bl_order = 0
 
         @classmethod
@@ -189,6 +190,7 @@ def _make_classes():
 
         def draw_header_preset(self, context):
             self.layout.popover(panel=SELECTOR_PANEL_ID, text="", icon='FILTER')
+            ui.tool_header(self.layout, docs="README.md")
 
         def draw(self, context):
             state = runtime()

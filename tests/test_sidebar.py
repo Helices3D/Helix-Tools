@@ -24,6 +24,31 @@ MODULE_NAMES = (
     "area_light_shadow_control", "hair_contact_culler", "cloth_cache_manager", "texture_resolution",
 )
 
+# Buttons whose visible text legitimately differs from the operator label
+# (state-dependent toggles).
+TOGGLE_TEXT_ALLOWLIST = {
+    ("alsc.enable_eevee_shadows", "Use Eevee & Enable Shadows"),
+    ("object.camera_cull_toggle", "Show Full Scene"),
+    ("object.camera_cull_toggle", "Show Culled Scene"),
+    ("cloth_manager.set_included", "Check All"),
+    ("cloth_manager.set_included", "Uncheck All"),
+    ("helix.hair_cull_build", "Build Hair Trim"),
+    ("helix.hair_cull_build", "Rebuild Hair Trim"),
+    ("helix_textures.switch_resolution", "Original"),
+    ("helix_textures.switch_resolution", "Half Resolution"),
+    ("object.smart_empty_rig_visibility", "Hide"),
+    ("object.smart_empty_rig_visibility", "Restore"),
+}
+
+
+def _operator_label(identifier):
+    namespace, name = identifier.split(".", 1)
+    cls = bpy.types.Operator.bl_rna_get_subclass_py(f"{namespace.upper()}_OT_{name}", None)
+    if cls is not None:
+        return cls.bl_label
+    return getattr(getattr(bpy.ops, namespace), name).get_rna_type().name
+
+
 # These are user-facing controls available before the UI refresh (5162883).
 # Their placement and wording may change, but each capability must remain
 # accessible by opening its section in the appropriate scene/context.
@@ -459,6 +484,19 @@ class SidebarDrawTests(unittest.TestCase):
             self.assertIn("header", trace.extras)
             self.assertIn("menu:TRACER_MT_menu", trace.extras)
             self.assertEqual(trace.root_calls, [("label", "Body", "NONE")])
+
+    def test_button_text_matches_operator_label(self):
+        self.populated_scene()
+        for package in MODULE_NAMES:
+            for panel in self.panels[package]:
+                for control in self.draw(panel).controls:
+                    text = control.get("text")
+                    if control["kind"] != "operator" or not text:
+                        continue
+                    with self.subTest(package=package, operator=control["identifier"], text=text):
+                        label = _operator_label(control["identifier"])
+                        self.assertTrue(text == label or (control["identifier"], text) in TOGGLE_TEXT_ALLOWLIST,
+                                        f"{text!r} != {label!r}")
 
     def test_all_registered_sidebars_keep_later_headers_when_bodies_close(self):
         self.populated_scene()

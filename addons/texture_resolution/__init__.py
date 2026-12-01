@@ -103,7 +103,7 @@ class HELIX_TEXTURES_OT_setup(Operator):
     """Create half-resolution alternatives, then use them in this scene"""
 
     bl_idname = "helix_textures.setup"
-    bl_label = "Setup and Run"
+    bl_label = "Create Half-Size Copies"
     bl_description = (
         "Find eligible scene images, save half-resolution copies and switch to them. "
         "Original files stay unchanged. Run again to include new or edited textures"

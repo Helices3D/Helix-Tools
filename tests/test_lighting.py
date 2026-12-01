@@ -506,7 +506,7 @@ class LightingTests(unittest.TestCase):
         self.assertEqual(self.scene.eevee.shadow_pool_size, '2048')
         self.assertFalse(self.scene.eevee.use_shadow_jitter_viewport)
         self.assertTrue(self.scene.render.use_high_quality_normals)
-        self.assertEqual(addon.ALSC_OT_scene_quality.bl_label, "Switch to Suggested Render Preset")
+        self.assertEqual(addon.ALSC_OT_scene_quality.bl_label, "Apply Render Preset")
         self.assertIn('UNDO', addon.ALSC_OT_scene_quality.bl_options)
 
     def test_render_preset_restores_first_baseline_after_repeated_apply_and_reload(self):

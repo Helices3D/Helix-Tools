@@ -65,7 +65,7 @@ class _Layout:
 
     def operator(self, identifier, **kwargs):
         self.operators.append((identifier, kwargs))
-        return SimpleNamespace()
+        return SimpleNamespace(url="")
 
     def separator(self, **kwargs):
         pass
@@ -299,6 +299,15 @@ class SharedSidebarOwnershipTests(_SidebarCase):
 
 
 class SidebarToolVisibilityTests(_SidebarCase):
+    def test_root_panel_starts_open_and_links_docs(self):
+        self.enable("jump_by_time")
+        root = _registered_panel(self.helper.ROOT_PANEL_ID)
+        self.assertNotIn("DEFAULT_CLOSED", getattr(root, "bl_options", set()))
+        layout = _Layout()
+        root.draw_header_preset(SimpleNamespace(layout=layout), bpy.context)
+        self.assertEqual(layout.popovers[0]["panel"], self.helper.SELECTOR_PANEL_ID)
+        self.assertIn("wm.url_open", [identifier for identifier, _ in layout.operators])
+
     def test_each_tool_is_a_collapsed_child_of_the_single_root(self):
         for name in MODULE_NAMES:
             module = self.enable(name)

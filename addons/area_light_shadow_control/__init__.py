@@ -487,7 +487,7 @@ class ALSC_OT_collection_remove(Operator):
 
 class ALSC_OT_capture(Operator):
     bl_idname = "alsc.capture_sizes"
-    bl_label = "Capture Current Sizes"
+    bl_label = "Set Baseline"
     bl_description = "Use current area dimensions or point/spot radii as new saved baselines and set reduction to 0; replaces previous baselines for chosen light types in scope"
     bl_options = {'REGISTER', 'UNDO'}
 
@@ -525,7 +525,7 @@ class ALSC_OT_capture(Operator):
 
 class ALSC_OT_restore(Operator):
     bl_idname = "alsc.restore_sizes"
-    bl_label = "Restore Baseline"
+    bl_label = "Restore Sizes"
     bl_description = "Restore saved area dimensions and point/spot radii, then reset reduction to 0; also restores previously controlled lights removed from scope"
     bl_options = {'REGISTER', 'UNDO'}
 
@@ -562,7 +562,7 @@ class ALSC_OT_restore(Operator):
 
 class ALSC_OT_apply_sizes(Operator):
     bl_idname = "alsc.refresh_sizes"
-    bl_label = "Refresh Scope"
+    bl_label = "Refresh Targets"
     bl_description = "Re-evaluate collection membership, restore excluded lights, and apply the current reduction to included lights"
     bl_options = {'REGISTER', 'UNDO'}
 
@@ -672,7 +672,7 @@ def _rollback_shadow_preparation(settings, snapshot):
 
 class ALSC_OT_shadows(Operator):
     bl_idname = "alsc.apply_shadows"
-    bl_label = "Apply Shadow Settings"
+    bl_label = "Apply Shadow Detail"
     bl_description = "Apply these shadow values to every light type in the chosen scope; shadow casting is preserved unless explicitly changed"
     bl_options = {'REGISTER', 'UNDO'}
 
@@ -994,7 +994,7 @@ def _restore_startup():
 
 class ALSC_OT_scene_quality(Operator):
     bl_idname = "alsc.eevee_scene_quality"
-    bl_label = "Switch to Suggested Render Preset"
+    bl_label = "Apply Render Preset"
     bl_description = "Apply suggested Eevee settings to this scene; previous settings are saved in the blend file and can be restored or undone; startup is unchanged"
     bl_options = {'REGISTER', 'UNDO'}
 
@@ -1013,7 +1013,7 @@ class ALSC_OT_scene_quality(Operator):
 
 class ALSC_OT_restore_render(Operator):
     bl_idname = "alsc.restore_render_settings"
-    bl_label = "Restore Previous Render Settings"
+    bl_label = "Restore Render Settings"
     bl_description = "Restore only the render settings changed by the suggested preset, using the snapshot saved in this blend file"
     bl_options = {'REGISTER', 'UNDO'}
 
@@ -1036,7 +1036,7 @@ class ALSC_OT_restore_render(Operator):
 
 class ALSC_OT_save_startup(Operator):
     bl_idname = "alsc.save_suggested_startup"
-    bl_label = "Save Suggested Preset as Startup"
+    bl_label = "Save Startup File"
     bl_description = "Apply the preset and save this file's scenes and objects as Blender startup, after backing up any existing custom startup; changes to startup are restored separately from Undo"
 
     def invoke(self, context, event):
@@ -1079,7 +1079,7 @@ class ALSC_OT_save_startup(Operator):
 
 class ALSC_OT_restore_startup(Operator):
     bl_idname = "alsc.restore_previous_startup"
-    bl_label = "Restore Previous Startup"
+    bl_label = "Restore Startup File"
     bl_description = "Restore the startup from before the first tool save, or return to factory startup; repeated tool saves preserve this restore point; affects future launches, leaving the current scene open"
 
     @classmethod
@@ -1192,8 +1192,7 @@ class VIEW3D_PT_alsc_main(Panel):
                 icon='LIGHT',
             )
             targets.operator("alsc.refresh_sizes", text="Refresh Targets", icon='FILE_REFRESH')
-        details_text = f"Details ({settings.last_skipped} skipped)" if settings.last_skipped else "Operation Details"
-        layout.operator("alsc.status_details", text=details_text,
+        layout.operator("alsc.status_details",
                         icon='ERROR' if settings.last_skipped or settings.last_errors else 'INFO')
 
 
@@ -1261,7 +1260,7 @@ class VIEW3D_PT_alsc_shadows(Panel):
             every = settings.shadow_scope == 'ALL' or settings.scope == 'ALL'
             action = apply.column()
             action.enabled = bool(_object_scope(context.scene, settings, every_scene_light=every))
-            action.operator("alsc.apply_shadows", text="Apply to Scene Lights" if every else "Apply to Collection Lights", icon='CHECKMARK')
+            action.operator("alsc.apply_shadows", icon='CHECKMARK')
             if context.scene.render.engine != 'BLENDER_EEVEE':
                 apply.label(text="Used by Eevee.", icon='INFO')
 
@@ -1290,8 +1289,8 @@ class VIEW3D_PT_alsc_scene(Panel):
         startup = section(layout, "Blender Startup", icon='FILE_BLEND', package=_PACKAGE, section_id="startup", default_closed=True)
         if startup is not None:
             startup.label(text="Saves scene + layout.")
-            startup.operator("alsc.save_suggested_startup", text="Back Up & Save Startup", icon='FILE_TICK')
-            startup.operator("alsc.restore_previous_startup", text="Restore Startup", icon='LOOP_BACK')
+            startup.operator("alsc.save_suggested_startup", icon='FILE_TICK')
+            startup.operator("alsc.restore_previous_startup", icon='LOOP_BACK')
 
 
 CLASSES = (

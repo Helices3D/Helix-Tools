@@ -525,7 +525,7 @@ class OBJECT_OT_camera_cull_toggle(bpy.types.Operator):
 
 class OBJECT_OT_camera_cull_restore(bpy.types.Operator):
     bl_idname = "object.camera_cull_restore"
-    bl_label = "Restore Original Collections"
+    bl_label = "Restore Collections"
     bl_description = "Restore memberships and visibility for this scene's culled objects"
     bl_options = {"REGISTER", "UNDO"}
 

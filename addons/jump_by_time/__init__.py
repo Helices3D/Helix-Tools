@@ -244,7 +244,7 @@ class JBT_OT_jump(bpy.types.Operator):
 class JBT_OT_align_offset(bpy.types.Operator):
     """Make the entered external time correspond to the current Blender frame"""
     bl_idname = "jbt.align_offset"
-    bl_label = "Align Time to Current Frame"
+    bl_label = "Align to Current Frame"
     bl_description = "Adjust the starting offset so the entered external time matches the current Blender frame"
     bl_options = {"REGISTER", "UNDO"}
 

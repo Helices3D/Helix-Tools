@@ -219,7 +219,7 @@ class CLOTH_OT_BakeFromCache(bpy.types.Operator):
     """Keep only existing simulated frames as a bake; does not simulate missing frames"""
 
     bl_idname = "cloth_manager.bake_from_cache"
-    bl_label = "Current Cache to Bake"
+    bl_label = "Cache to Bake"
     bl_description = (
         "Keep the existing simulated frames as bakes for every checked object's Cloth modifiers; "
         "play from each cache's start frame first. Missing frames are not simulated"
