@@ -60,7 +60,7 @@ BASELINE_CONTROLS = {
     ),
     "smart_empty": (
         {"bone_point", "display_type", "empty_size", "name_suffix", "show_name",
-         "show_in_front", "use_local_orientation", "rig", "list_scope"},
+         "show_in_front", "rig"},
         {"object.add_smart_empty_baked", "object.smart_empty_use_active_rig",
          "object.smart_empty_rig_visibility", "object.smart_empty_select"},
     ),
@@ -610,6 +610,19 @@ class SidebarDrawTests(unittest.TestCase):
                 self.assertTrue(controls, "The normal action requires opening optional settings")
                 self.assertTrue(any(control["available"] for control in controls))
 
+    def test_smart_empty_sections_are_options_and_anchors_closed(self):
+        trace = self.draw(self.panels["smart_empty"][0], mode="defaults")
+        self.assertEqual([default for _, default in trace.panels], [True, True])
+        self.assertEqual(trace.headers[0][1], "Options")
+        self.assertTrue(trace.headers[1][1].startswith("Anchors ("))
+
+    def test_smart_empty_main_area_ends_with_primary_and_hides_legacy_controls(self):
+        trace = self.draw(self.panels["smart_empty"][0], mode="defaults")
+        main = [c["identifier"] for c in trace.controls if c["section"] is None]
+        self.assertEqual(main[-1], "object.add_smart_empty_baked")
+        names = {c["identifier"] for c in trace.controls}
+        self.assertFalse(names & {"use_local_orientation", "list_scope"})
+
     def test_jump_panel_has_only_an_options_section(self):
         trace = self.draw(self.panels["jump_by_time"][0], mode="defaults")
         self.assertEqual(trace.panels, [("helix_tools.jump_by_time.timeline_mapping", True)])
@@ -805,7 +818,8 @@ class SidebarDrawTests(unittest.TestCase):
         try:
             self.assertEqual(bpy.ops.object.add_smart_empty_baked(), {"FINISHED"})
             self.scene.helix_smart_empty_settings.rig = rig
-            self.scene.helix_smart_empty_settings.list_scope = "RIG"
+            self.scene.helix_smart_empty_settings.list_scope = "ALL"  # legacy no-op
+            self.scene.helix_smart_empty_settings.use_local_orientation = True  # legacy no-op
             self.assert_closed_draws(self.panels["smart_empty"][0])
         finally:
             bpy.ops.object.mode_set(mode="OBJECT")

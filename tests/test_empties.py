@@ -110,7 +110,7 @@ class SmartEmptyTests(unittest.TestCase):
         self.assertEqual(len(anchor.constraints), 0)
         self.assertEqual(bpy.context.mode, 'OBJECT')
         self.assertEqual(list(bpy.context.selected_objects), [anchor])
-        self.assertEqual(self.scene.transform_orientation_slots[0].type, 'LOCAL')
+        self.assertEqual(self.scene.transform_orientation_slots[0].type, 'GLOBAL')
         for component in anchor.scale:
             self.assertAlmostEqual(component, 1.0, places=6)
         rig.location.x += 8.0
@@ -127,7 +127,7 @@ class SmartEmptyTests(unittest.TestCase):
         settings.name_suffix = " Aim"
         settings.show_name = False
         settings.show_in_front = False
-        settings.use_local_orientation = False
+        settings.use_local_orientation = True  # legacy value; Add ignores it
         self.activate(rig)
         bpy.ops.object.mode_set(mode='POSE')
         bpy.context.view_layer.update()
@@ -159,7 +159,6 @@ class SmartEmptyTests(unittest.TestCase):
         self.assertMatrixNear(anchor.matrix_world, Matrix.LocRotScale(location, rotation, None))
         self.assertEqual(anchor.helix_smart_empty.source_object, source)
         self.assertIsNone(anchor.helix_smart_empty.rig)
-        self.assertEqual(self.scene.helix_smart_empty_settings.list_scope, 'ALL')
 
     def test_hidden_active_collection_keeps_new_anchor_visible(self):
         source = self.make_object("Visible Source")
@@ -415,7 +414,7 @@ class SmartEmptyTests(unittest.TestCase):
         other.name = "Zeta Other Rig"
         untracked = self.make_object("Zeta Untracked Empty")
         settings = self.scene.helix_smart_empty_settings
-        settings.rig, settings.list_scope = first_rig, "RIG"
+        settings.rig, settings.list_scope = first_rig, "ALL"  # legacy value is ignored
         self.assertEqual(self.filtered_anchors("  zETA  "), [zeta])
         self.assertEqual(self.filtered_anchors("zeta", inverted=True), [alpha])
         self.assertEqual(set(self.filtered_anchors(inverted=True)), {zeta, alpha})
@@ -423,13 +422,46 @@ class SmartEmptyTests(unittest.TestCase):
         self.assertEqual(set(self.filtered_anchors("renamed first rig")), {zeta, alpha})
         self.assertEqual(set(self.filtered_anchors("JAW")), {zeta, alpha})
         self.assertEqual(self.filtered_anchors(alphabetical=True), [alpha, zeta])
-        settings.list_scope = "ALL"
+        settings.rig, settings.list_scope = None, "RIG"  # legacy value is ignored
         self.assertEqual(set(self.filtered_anchors("zeta")), {zeta, other})
         self.assertEqual(self.filtered_anchors("zeta", inverted=True), [alpha])
         self.assertNotIn(untracked, self.filtered_anchors())
-        settings.list_scope, settings.rig = "RIG", None
-        self.assertFalse(self.filtered_anchors())
-        self.assertFalse(self.filtered_anchors("zeta", inverted=True))
+        self.assertEqual(set(self.filtered_anchors()), {zeta, alpha, other})
+
+    def test_add_never_changes_transform_orientation(self):
+        self.scene.transform_orientation_slots[0].type = "GLOBAL"
+        self.scene.helix_smart_empty_settings.use_local_orientation = True  # legacy value
+        self.activate(self.make_object("Orientation Source"))
+        self.assertEqual(bpy.ops.object.add_smart_empty_baked(), {"FINISHED"})
+        self.assertEqual(self.scene.transform_orientation_slots[0].type, "GLOBAL")
+
+    def test_list_scope_is_rig_when_chosen_else_all(self):
+        rig_a = self.make_rig("Rig A")
+        self.add_bone_anchor(rig_a)
+        rig_b = self.make_rig("Rig B")
+        self.add_bone_anchor(rig_b)
+        self.activate(self.make_object("Plain Source"))
+        self.assertEqual(bpy.ops.object.add_smart_empty_baked(), {"FINISHED"})
+        settings = self.scene.helix_smart_empty_settings
+        settings.list_scope = "RIG"  # legacy value
+        settings.rig = None
+        self.assertEqual(len(self.filtered_anchors()), 3)
+        settings.rig = rig_a
+        self.assertEqual(len(self.filtered_anchors()), 1)
+
+    def test_anchor_label_pluralizes(self):
+        self.assertEqual([smart_empty.anchor_label(n) for n in (0, 1, 2)],
+                         ["No anchors", "1 anchor", "2 anchors"])
+
+    def test_native_menu_entries_follow_registration(self):
+        self.assertIn(smart_empty._draw_empty_add_menu, bpy.types.VIEW3D_MT_empty_add.draw._draw_funcs)
+        self.assertIn(smart_empty._draw_pose_menu, bpy.types.VIEW3D_MT_pose_context_menu.draw._draw_funcs)
+        smart_empty.unregister()
+        self.addCleanup(smart_empty.register)
+        self.assertNotIn(smart_empty._draw_empty_add_menu,
+                         getattr(bpy.types.VIEW3D_MT_empty_add.draw, "_draw_funcs", []))
+        self.assertNotIn(smart_empty._draw_pose_menu,
+                         getattr(bpy.types.VIEW3D_MT_pose_context_menu.draw, "_draw_funcs", []))
 
     def test_new_anchor_browser_highlight_follows_creation_without_automatic_selection_on_browse(self):
         source = self.make_object("Object Source")

@@ -25,8 +25,8 @@ from bpy.props import (
 )
 from mathutils import Matrix
 
-from ._updates.ui import section, setup_layout
-from ._updates import create_updater, sidebar as _sidebar
+from ._updates.ui import primary, section, setup_layout, tool_header
+from ._updates import create_updater, scene_cache, sidebar as _sidebar
 
 _PACKAGE = __package__.rsplit(".", 1)[-1]
 
@@ -333,7 +333,6 @@ class SMART_EMPTY_OT_add_baked(bpy.types.Operator):
 
         previous_mode = context.mode
         previous_selection = list(context.selected_objects)
-        previous_orientation = context.scene.transform_orientation_slots[0].type
         empty = None
         try:
             if context.mode != 'OBJECT':
@@ -364,8 +363,6 @@ class SMART_EMPTY_OT_add_baked(bpy.types.Operator):
                 selected.select_set(False)
             empty.select_set(True)
             context.view_layer.objects.active = empty
-            if settings.use_local_orientation:
-                context.scene.transform_orientation_slots[0].type = 'LOCAL'
         except (RuntimeError, TypeError, ReferenceError) as error:
             if empty is not None:
                 bpy.data.objects.remove(empty, do_unlink=True)
@@ -375,7 +372,6 @@ class SMART_EMPTY_OT_add_baked(bpy.types.Operator):
             for selected in previous_selection:
                 selected.select_set(True)
             context.view_layer.objects.active = source
-            context.scene.transform_orientation_slots[0].type = previous_orientation
             if previous_mode == 'POSE' and context.mode != 'POSE':
                 bpy.ops.object.mode_set(mode='POSE')
             self.report({'WARNING'}, f"Could not create anchor: {error}")
@@ -383,9 +379,6 @@ class SMART_EMPTY_OT_add_baked(bpy.types.Operator):
 
         if rig:
             settings.rig = rig
-            settings.list_scope = 'RIG'
-        else:
-            settings.list_scope = 'ALL'
         settings.anchor_index = context.scene.objects.find(empty.name)
 
         self.report({'INFO'}, f"Created independent anchor: {empty.name}")
@@ -412,7 +405,6 @@ class SMART_EMPTY_OT_use_active_rig(bpy.types.Operator):
         obj = context.active_object
         settings = context.scene.helix_smart_empty_settings
         settings.rig = obj if obj.type == 'ARMATURE' else obj.helix_smart_empty.rig
-        settings.list_scope = 'RIG'
         return {'FINISHED'}
 
 
@@ -491,11 +483,15 @@ def _in_list_scope(obj, settings):
     return (
         obj.type == 'EMPTY'
         and obj.helix_smart_empty.is_tracked
-        and (
-            settings.list_scope == 'ALL'
-            or settings.rig is not None and obj.helix_smart_empty.rig == settings.rig
-        )
+        and (settings.rig is None or obj.helix_smart_empty.rig == settings.rig)
     )
+
+
+def anchor_label(count):
+    """Describe an anchor count in prose."""
+    if count <= 0:
+        return "No anchors"
+    return "1 anchor" if count == 1 else f"{count} anchors"
 
 
 class SMART_EMPTY_UL_anchors(bpy.types.UIList):
@@ -556,25 +552,26 @@ class SMART_EMPTY_PT_panel(bpy.types.Panel):
     def poll(cls, context):
         return _sidebar.visible("smart_empty", context)
 
+    def draw_header_preset(self, context):
+        tool_header(self.layout, docs="docs/usage.md#smart-empty")
+
     def draw(self, context):
         layout = self.layout
         setup_layout(layout)
-        settings = context.scene.helix_smart_empty_settings
-        create = section(layout, "Create Anchor", 'EMPTY_AXIS', package=_PACKAGE, section_id="create_anchor")
-        if create is not None:
-            if context.mode == 'POSE' and context.active_pose_bone:
-                create.label(text=f"Bone: {context.active_pose_bone.name}", icon='BONE_DATA')
-                create.prop(settings, "bone_point")
-            elif context.mode == 'OBJECT' and context.active_object:
-                create.label(text=f"Object: {context.active_object.name}", icon='OBJECT_DATA')
-            else:
-                create.label(text="Select an object or pose bone.", icon='INFO')
-            action = create.column()
-            action.scale_y = 1.25
-            action.operator("object.add_smart_empty_baked", text="Add Smart Empty", icon='ADD')
+        scene = context.scene
+        settings = scene.helix_smart_empty_settings
+        if context.mode == 'POSE' and context.active_pose_bone:
+            row = layout.row(align=True)
+            row.label(text=f"Bone: {context.active_pose_bone.name}", icon='BONE_DATA')
+            row.prop(settings, "bone_point", expand=True)
+        elif context.mode == 'OBJECT' and context.active_object:
+            layout.label(text=f"Object: {context.active_object.name}", icon='OBJECT_DATA')
+        else:
+            layout.label(text="Select an object or pose bone.", icon='INFO')
+        primary(layout, SMART_EMPTY_OT_add_baked.bl_idname, icon='ADD')
 
         options = section(
-            layout, "Anchor Options", 'PREFERENCES',
+            layout, "Options", 'PREFERENCES',
             package=_PACKAGE, section_id="anchor_options", default_closed=True,
         )
         if options is not None:
@@ -583,35 +580,54 @@ class SMART_EMPTY_PT_panel(bpy.types.Panel):
             options.prop(settings, "name_suffix", text="Suffix")
             options.prop(settings, "show_name")
             options.prop(settings, "show_in_front")
-            options.prop(settings, "use_local_orientation", text="Local Axes")
 
-        manage = section(layout, "Tracked Anchors", 'OUTLINER_OB_EMPTY', package=_PACKAGE, section_id="tracked_anchors")
+        rig = settings.rig
+        count = scene_cache.get(
+            scene, f"smart_empty.count:{rig.as_pointer() if rig else 0}",
+            lambda: sum(_in_list_scope(obj, settings) for obj in scene.objects),
+        )
+        manage = section(
+            layout, f"Anchors ({count})", 'OUTLINER_OB_EMPTY',
+            package=_PACKAGE, section_id="tracked_anchors", default_closed=True,
+        )
         if manage is not None:
             rig_row = manage.row(align=True)
             rig_row.prop(settings, "rig")
             rig_row.operator("object.smart_empty_use_active_rig", text="", icon='ARMATURE_DATA')
             row = manage.row(align=True)
-            row.enabled = settings.rig is not None
+            row.enabled = rig is not None
             row.operator("object.smart_empty_rig_visibility", text="Hide", icon='HIDE_ON').action = 'HIDE'
             row.operator("object.smart_empty_rig_visibility", text="Restore", icon='HIDE_OFF').action = 'RESTORE'
-            manage.prop(settings, "list_scope")
-            count = sum(_in_list_scope(obj, settings) for obj in context.scene.objects)
-            manage.label(
-                text="Choose a rig to list anchors." if settings.list_scope == 'RIG' and settings.rig is None
-                else f"{count} tracked anchors",
-            )
+            manage.label(text=anchor_label(count))
             if count:
                 manage.template_list(
-                    "SMART_EMPTY_UL_anchors", "tracked_anchors", context.scene, "objects",
+                    "SMART_EMPTY_UL_anchors", "tracked_anchors", scene, "objects",
                     settings, "anchor_index", rows=min(5, count), maxrows=5,
                 )
-                if settings.anchor_index < len(context.scene.objects):
-                    obj = context.scene.objects[settings.anchor_index]
+                if settings.anchor_index < len(scene.objects):
+                    obj = scene.objects[settings.anchor_index]
                     if _in_list_scope(obj, settings):
                         manage.label(
                             text=_source_description(obj.helix_smart_empty),
                             icon='BONE_DATA' if obj.helix_smart_empty.bone_name else 'OBJECT_DATA',
                         )
+
+
+def _draw_empty_add_menu(self, context):
+    self.layout.separator()
+    self.layout.operator(SMART_EMPTY_OT_add_baked.bl_idname, icon='EMPTY_AXIS')
+
+
+def _draw_pose_menu(self, context):
+    self.layout.separator()
+    self.layout.operator(SMART_EMPTY_OT_add_baked.bl_idname, icon='EMPTY_AXIS')
+
+
+def _menu_hooks():
+    return (
+        (bpy.types.VIEW3D_MT_empty_add, _draw_empty_add_menu),
+        (bpy.types.VIEW3D_MT_pose_context_menu, _draw_pose_menu),
+    )
 
 
 classes = (
@@ -658,6 +674,8 @@ def register():
         _registered_properties.append((bpy.types.Object, "helix_smart_empty"))
         bpy.types.Scene.helix_smart_empty_settings = PointerProperty(type=SMART_EMPTY_PG_settings)
         _registered_properties.append((bpy.types.Scene, "helix_smart_empty_settings"))
+        for menu, draw in _menu_hooks():
+            menu.append(draw)
     except Exception:
         unregister()
         raise
@@ -665,6 +683,11 @@ def register():
 
 def unregister():
     _UPDATER.unregister()
+    for menu, draw in _menu_hooks():
+        try:
+            menu.remove(draw)
+        except (ValueError, AttributeError):
+            pass
     for owner, name in reversed(_registered_properties):
         if hasattr(owner, name):
             delattr(owner, name)
