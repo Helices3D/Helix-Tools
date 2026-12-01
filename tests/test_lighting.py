@@ -105,6 +105,57 @@ class LightingTests(unittest.TestCase):
         self.assertEqual(len(bpy.data.lights), lights)
         self.assertNear(a.data.size, 2)
 
+    def test_refresh_at_zero_never_splits_shared_data_that_has_a_baseline(self):
+        # Reviewer's reproduction: the shared data gets a baseline while both
+        # objects are in scope, then one object leaves the scope.
+        a = self.light("Shared A")
+        b = self.light("Shared B", collection=self.excluded, data=a.data)
+        self.settings.size_reduction = 2
+        self.assertIs(a.data, b.data)
+        self.assertIn(BASELINE_KEY, a.data)
+        self.choose_collection()
+        self.assertNear(self.settings.size_reduction, 0)
+        lights = len(bpy.data.lights)
+        bpy.ops.alsc.refresh_sizes()
+        self.assertIs(a.data, b.data)
+        self.assertEqual(len(bpy.data.lights), lights)
+        self.assertNear(a.data.size, 2)
+        self.assertNear(a.data.size_y, 4)
+        self.assertEqual(self.settings.last_status, "Found 1 resizable light; nothing to change.")
+
+    def test_zero_reduction_restores_shared_baseline_in_place(self):
+        a, b = self.two_lights_sharing_data(one_outside_scope=False)
+        self.settings.size_reduction = 2
+        self.assertNear(b.data.size, 0.5)
+        self.nested.objects.unlink(b)
+        self.excluded.objects.link(b)
+        lights = len(bpy.data.lights)
+        self.settings.size_reduction = 0
+        self.assertIs(a.data, b.data)
+        self.assertEqual(len(bpy.data.lights), lights)
+        self.assertNear(b.data.size, 2)
+        self.assertNear(b.data.size_y, 4)
+        self.assertEqual(self.settings.last_status, "Restored 1 light-source datablock to baseline.")
+        bpy.ops.alsc.refresh_sizes()
+        self.assertIs(a.data, b.data)
+        self.assertEqual(self.settings.last_status, "Found 1 resizable light; nothing to change.")
+
+    def test_restore_sizes_puts_shared_data_back_without_splitting(self):
+        a, b = self.two_lights_sharing_data(one_outside_scope=False)
+        self.settings.size_reduction = 2
+        self.nested.objects.unlink(b)
+        self.excluded.objects.link(b)
+        lights = len(bpy.data.lights)
+        self.assertEqual(bpy.ops.alsc.restore_sizes(), {'FINISHED'})
+        self.assertIs(a.data, b.data)
+        self.assertEqual(len(bpy.data.lights), lights)
+        self.assertNear(a.data.size, 2)
+        self.assertNear(self.settings.size_reduction, 0)
+
+    def test_status_starts_neutral_and_reduction_tooltip_explains_baselines(self):
+        self.assertEqual(self.settings.last_status, "")
+        self.assertIn("baseline", addon.ALSC_Settings.bl_rna.properties["size_reduction"].description)
+
     def test_lights_with_baselines_still_restore_at_zero(self):
         area = self.light("Area")
         self.settings.size_reduction = 2
@@ -135,10 +186,16 @@ class LightingTests(unittest.TestCase):
         paths.assert_not_called()
 
     def test_restore_startup_availability_is_cached_and_refreshed(self):
-        with mock.patch.object(addon, "_startup_paths", side_effect=ValueError("no config")):
-            addon._startup_load_post(None)
-        self.assertFalse(addon.startup_restore_available())
-        self.assertFalse(bpy.ops.alsc.restore_previous_startup.poll())
+        for failure in (ValueError("no config"), OSError("unreadable config")):
+            with self.subTest(failure=type(failure).__name__):
+                with mock.patch.object(addon, "_startup_paths", side_effect=failure):
+                    addon._startup_load_post(None)
+                self.assertFalse(addon.startup_restore_available())
+                self.assertFalse(bpy.ops.alsc.restore_previous_startup.poll())
+        # Only real disk/config failures are absorbed; a programming error surfaces.
+        with mock.patch.object(addon, "_startup_paths", side_effect=TypeError("bug")):
+            with self.assertRaises(TypeError):
+                addon._refresh_startup_restore_available()
         receipt = mock.Mock()
         receipt.is_file.return_value = True
         with mock.patch.object(addon, "_startup_paths", return_value=(None, None, receipt)):

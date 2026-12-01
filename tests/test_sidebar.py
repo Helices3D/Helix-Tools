@@ -855,7 +855,7 @@ class SidebarDrawTests(unittest.TestCase):
             "scope", "alsc.enable_eevee_shadows", "size_light_types", "size_reduction", "alsc.restore_sizes",
         ])
         self.assertIn(("label", "1 light", "NONE"), trace.root_calls)
-        self.assertEqual(trace.root_calls[-1], ("label", self.scene.area_light_shadow_control.last_status, "NONE"))
+        self.assertEqual(trace.root_calls[-1][0], "label")
         self.assertEqual(identifiers("helix_tools.area_light_shadow_control.shadow_detail"), [
             "shadow_preset", "shadow_filter", "shadow_resolution", "absolute_resolution",
             "shadow_jitter", "shadow_overblur", "shadow_casting", "alsc.apply_shadows",
@@ -869,6 +869,15 @@ class SidebarDrawTests(unittest.TestCase):
         self.assertNotIn("shadow_scope", {c["identifier"] for c in trace.controls})
         self.assertEqual(identifiers("header"), ["wm.url_open"])
         self.assertIn("menu:ALSC_MT_more", trace.extras)
+
+    def test_light_status_line_is_neutral_until_something_runs(self):
+        panel = self.panels["area_light_shadow_control"][0]
+        self.light()
+        self.assertEqual(self.draw(panel, mode="defaults").root_calls[-1], ("label", "No changes yet.", "NONE"))
+        self.assertEqual(bpy.ops.alsc.refresh_sizes(), {"FINISHED"})
+        status = self.scene.area_light_shadow_control.last_status
+        self.assertEqual(status, "Found 1 resizable light; nothing to change.")
+        self.assertEqual(self.draw(panel, mode="defaults").root_calls[-1], ("label", status, "NONE"))
 
     def test_light_redraws_read_scope_counts_from_scene_cache(self):
         addon = self.modules["area_light_shadow_control"]

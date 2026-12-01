@@ -50,6 +50,7 @@ _SCENE_PROPERTY_OWNED = False
 # the disk; register(), file loads and both startup operators refresh it.
 _STARTUP_RESTORE_AVAILABLE = False
 _EXPECTED_ERRORS = (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError)
+NO_STATUS = "No changes yet."
 
 
 def _key(item):
@@ -121,18 +122,15 @@ def _scope_counts(scene, settings):
     return scene_cache.get(scene, key, compute)
 
 
-def _prepare_lights(scene, settings, size_only=True, every_scene_light=False, require_baseline=False):
+def _prepare_lights(scene, settings, size_only=True, every_scene_light=False):
     """Isolate editable targets from excluded aliases before changing light data.
 
     A single copy is shared by all included objects that used the original data.
     Read-only objects/data are skipped. This also protects aliases in other
     scenes, including objects that are not linked into the current scene.
-    With ``require_baseline``, lights without a saved baseline are left out
-    entirely: they are neither counted, skipped nor isolated.
     """
     requested = [obj for obj in _object_scope(scene, settings, every_scene_light)
-                 if (not size_only or obj.data.type in _size_types(settings))
-                 and (not require_baseline or _baseline(obj.data) is not None)]
+                 if not size_only or obj.data.type in _size_types(settings)]
     groups = {}
     skipped = 0
     errors = []
@@ -271,13 +269,78 @@ def _replace_active(settings, lights):
         settings.active_lights.add().light = light
 
 
+def _at_baseline(light, value):
+    if light.type == 'AREA':
+        sizes = [(light.size, value["x"])]
+        if light.shape in {'RECTANGLE', 'ELLIPSE'}:
+            sizes.append((light.size_y, value["y"]))
+    else:
+        sizes = [(light.shadow_soft_size, value["radius"])]
+    # Light sizes are single precision; baselines are stored as doubles.
+    return all(math.isclose(current, saved, rel_tol=1e-6) for current, saved in sizes)
+
+
+def _restore_baselines(scene, settings):
+    """Return controlled lights to their saved baselines, never capturing or isolating.
+
+    A baseline belongs to the datablock, so restoring shared data is correct
+    for every object that uses it; nothing has to be split. Lights without a
+    baseline are already original and are left alone. Returns the number of
+    resizable lights in scope, the number restored, skipped, errors, and the
+    in-scope datablocks that have a baseline.
+    """
+    types = _size_types(settings)
+    objects = [obj for obj in _object_scope(scene, settings) if obj.data.type in types]
+    in_scope = {}
+    for obj in objects:
+        if _baseline(obj.data) is not None:
+            in_scope.setdefault(_key(obj.data), obj.data)
+    # Previously controlled data that has left the scope goes back as well.
+    targets = dict(in_scope)
+    for item in settings.active_lights:
+        if item.light is not None:
+            targets.setdefault(_key(item.light), item.light)
+    restored = skipped = 0
+    errors = []
+    for light in targets.values():
+        value = _baseline(light)
+        if value is None:
+            continue
+        if light.type != value["type"] or (light.type == 'AREA' and light.shape != value["shape"]):
+            skipped += 1
+            errors.append(f"{light.name}: type or shape changed; capture current sizes again")
+            continue
+        if _at_baseline(light, value):
+            continue
+        if not _editable(light):
+            skipped += 1
+            errors.append(f"{light.name}: linked or read-only light")
+            continue
+        try:
+            _restore_light(light)
+            restored += 1
+        except _EXPECTED_ERRORS as exc:
+            skipped += 1
+            errors.append(f"{light.name}: baseline restore failed ({exc})")
+    return len(objects), restored, skipped, errors, list(in_scope.values())
+
+
 def _scale_scene(scene):
     settings = _settings(scene)
-    # At 0 stops a light without a baseline is already at its original size:
-    # leave it alone, so a refresh never captures or splits shared data.
-    # Lights that have a baseline are still restored to it.
-    at_baseline = settings.size_reduction == 0
-    lights, skipped, isolated, errors = _prepare_lights(scene, settings, require_baseline=at_baseline)
+    if settings.size_reduction == 0:
+        # At 0 stops the size path only recounts and restores baselines: it
+        # never captures a baseline or splits shared light data.
+        found, restored, skipped, errors, lights = _restore_baselines(scene, settings)
+        _replace_active(settings, lights)
+        if restored:
+            message = f"Restored {restored} light-source datablock{'s' if restored != 1 else ''} to baseline"
+        else:
+            message = f"Found {found} resizable light{'s' if found != 1 else ''}; nothing to change"
+        if skipped:
+            message += f"; {skipped} skipped"
+        _set_status(settings, message + ".", skipped, errors)
+        return
+    lights, skipped, isolated, errors = _prepare_lights(scene, settings)
     targets = {_key(light) for light in lights}
     # Collection membership can change without a property callback. Restore any
     # previously controlled data that is no longer included on the next edit.
@@ -298,8 +361,6 @@ def _scale_scene(scene):
         try:
             value = _baseline(light)
             if value is None:
-                if at_baseline:
-                    continue
                 value = _capture(light, settings.minimum_size)
             if value["type"] != light.type or (light.type == 'AREA' and value["shape"] != light.shape):
                 changed_shape += 1
@@ -423,7 +484,7 @@ class ALSC_Settings(PropertyGroup):
     size_reduction: FloatProperty(
         name="Size Reduction", default=0.0, min=0.0, max=20.0, soft_max=8.0,
         update=_size_update, options=set(), precision=2,
-        description="Exponential reduction in stops: 1 halves the original area dimensions or point/spot radius, 2 makes them one-quarter; always calculated from saved baselines",
+        description="Exponential reduction in stops: 1 halves the original area dimensions or point/spot radius, 2 makes them one-quarter; always calculated from saved baselines. Moving it above 0 saves each light's current size as its baseline the first time",
     )
     minimum_size: FloatProperty(
         name="Minimum Size", default=0.00001, min=0.000001, max=1.0,
@@ -481,7 +542,8 @@ class ALSC_Settings(PropertyGroup):
         name="Viewport Jitter", default=True, options=set(),
         description="Part of the render preset, used by Apply Render Preset: also enable jittered shadows during viewport interaction; can noticeably slow navigation",
     )
-    last_status: StringProperty(default="Move the slider to capture baselines automatically.", options={'HIDDEN'})
+    # Empty until an operation runs; the panel then shows NO_STATUS (no instructions, R4).
+    last_status: StringProperty(default="", options={'HIDDEN'})
     last_errors: StringProperty(options={'HIDDEN'})
     last_skipped: IntProperty(default=0, options={'HIDDEN'})
     last_startup_status: StringProperty(options={'HIDDEN'})
@@ -580,27 +642,14 @@ class ALSC_OT_restore(Operator):
         pointer = _key(scene)
         _BUSY_SCENES.add(pointer)
         try:
-            # Lights without a baseline are already original: never split them.
-            lights, skipped, isolated, errors = _prepare_lights(scene, settings, require_baseline=True)
-            all_lights = {_key(light): light for light in lights}
-            for entry in settings.active_lights:
-                if entry.light is not None:
-                    all_lights[_key(entry.light)] = entry.light
-            restored = 0
-            for light in all_lights.values():
-                if not _editable(light):
-                    skipped += 1
-                    errors.append(f"{light.name}: read-only baseline could not be restored")
-                    continue
-                try:
-                    restored += int(_restore_light(light))
-                except _EXPECTED_ERRORS as exc:
-                    skipped += 1
-                    errors.append(f"{light.name}: baseline restore failed ({exc})")
+            # Restoring a baseline is right for every user of shared data, so
+            # nothing is captured or split here.
+            _, restored, skipped, errors, lights = _restore_baselines(scene, settings)
             settings.size_reduction = 0.0
             _replace_active(settings, lights)
-            suffix = f"; {isolated} shared data isolated" if isolated else ""
-            _set_status(settings, f"Restored {restored} light-source baselines{suffix}.", skipped, errors)
+            suffix = f"; {skipped} skipped" if skipped else ""
+            _set_status(settings, f"Restored {restored} light-source baseline{'s' if restored != 1 else ''}{suffix}.",
+                        skipped, errors)
             self.report({'WARNING'} if errors else {'INFO'}, settings.last_status)
         finally:
             _BUSY_SCENES.discard(pointer)
@@ -610,7 +659,7 @@ class ALSC_OT_restore(Operator):
 class ALSC_OT_apply_sizes(Operator):
     bl_idname = "alsc.refresh_sizes"
     bl_label = "Refresh Targets"
-    bl_description = "Re-evaluate collection membership, restore excluded lights, and apply the current reduction to included lights; at Reduction 0, lights without a saved baseline are left untouched"
+    bl_description = "Re-evaluate collection membership, restore excluded lights, and apply the current reduction to included lights; at Reduction 0 it only recounts lights and returns changed sizes to their baselines, never capturing baselines or splitting shared light data"
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
@@ -1041,11 +1090,11 @@ def _restore_startup():
 
 
 def _refresh_startup_restore_available():
-    """Check the disk once for a tool-saved startup; never raises."""
+    """Check the disk once for a tool-saved startup; a missing or unusable config folder means False."""
     global _STARTUP_RESTORE_AVAILABLE
     try:
         _STARTUP_RESTORE_AVAILABLE = bool(_startup_paths()[2].is_file())
-    except Exception:  # A cache refresh must never break registration or file loading.
+    except (OSError, ValueError):  # No usable configuration folder: nothing to restore.
         _STARTUP_RESTORE_AVAILABLE = False
     return _STARTUP_RESTORE_AVAILABLE
 
@@ -1188,7 +1237,7 @@ class ALSC_OT_details(Operator):
 
     def draw(self, context):
         settings = _settings(context.scene)
-        self.layout.label(text=settings.last_status)
+        self.layout.label(text=settings.last_status or NO_STATUS)
         if settings.last_errors:
             for line in settings.last_errors.splitlines():
                 self.layout.label(text=line, icon='ERROR')
@@ -1249,7 +1298,7 @@ class VIEW3D_PT_alsc_main(Panel):
         row.prop(settings, "size_reduction", text="Reduction", slider=True)
         row.label(text=f"{math.exp2(-float(settings.size_reduction)) * 100.0:.3g}%")
         layout.operator("alsc.restore_sizes", icon='LOOP_BACK')
-        status(layout, settings.last_status,
+        status(layout, settings.last_status or NO_STATUS,
                details="alsc.status_details" if settings.last_skipped or settings.last_errors else None)
 
         shadows = section(layout, "Shadow Detail", icon='LIGHT', package=_PACKAGE,
@@ -1334,6 +1383,8 @@ def register():
                 f"Another add-on already registers {identifier}. "
                 "Disable the conflicting or older copy before enabling this add-on."
             )
+    # Before anything is registered, so an unexpected error leaves nothing behind.
+    _refresh_startup_restore_available()
     registered = []
     try:
         _UPDATER.register()
@@ -1355,8 +1406,7 @@ def register():
                 _UPDATER_REGISTERED = False
             _sidebar.release(_SIDEBAR_OWNER)
         raise
-    # Only after a complete registration; neither step can fail part-way.
-    _refresh_startup_restore_available()
+    # Only after a complete registration.
     if _startup_load_post not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_startup_load_post)
 
