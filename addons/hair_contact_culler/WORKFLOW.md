@@ -143,7 +143,7 @@ Test the independent viewport and render garment switches before accepting
 the scene. Do not manually edit generated node groups or cached attributes.
 
 When upgrading, disable the older add-on copy before installing
-`hair_contact_culler-0.5.0.zip`. Compatible unchanged 0.2 setups retain their
+`hair_contact_culler-0.6.0.zip`. Compatible unchanged 0.2 setups retain their
 saved contacts and do not require a rebuild just for this UI update. Older
 0.1 caches request a rebuild and show the intact source. Rebuild those
 existing setups in a test copy to create the root-to-tip result.

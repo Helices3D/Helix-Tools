@@ -4,7 +4,7 @@
 bl_info = {
     "name": "Texture Resolution",
     "author": "Codex, Helices3D",
-    "version": (1, 1, 0),
+    "version": (1, 2, 0),
     "blender": (5, 2, 2),
     "location": "3D Viewport > Sidebar > Helix Tools",
     "description": "Create half-resolution textures and switch back to their originals",
