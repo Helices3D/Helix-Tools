@@ -107,6 +107,9 @@ button that opens this section.
 **Options** (closed by default): **Scene Frame Rate** (or a fractional **Frame
 Rate** override, using `fps / fps_base` otherwise) and **Outside Range**, which
 allows (**Allow**), clamps (**Clamp to Range**), or cancels (**Cancel Jump**) a jump that lands outside the scene's frame range.
+Its last line reads the current frame back as external time with the frame rate
+in use, for example "Frame 1905 = 00:01:02.500 · 30 fps" (Start Frame 30); it is
+left out while the frame rate is unusable.
 
 **Behavior**
 
@@ -155,7 +158,8 @@ tracking when an identifier cannot be stored. Copied bones with ambiguous
 identifiers are shown explicitly rather than silently reassigning existing anchors.
 
 - The list shows the chosen rig's anchors, or all anchors when no rig is chosen.
-  The **Rig** field has an active-armature shortcut button beside it.
+  The **Rig** field has an active-armature shortcut button beside it. A new bone
+  anchor chooses its rig; a new object anchor clears a chosen rig so it is listed.
 - Highlight a row to see its source line; the select button activates the helper.
 - **Hide** affects the current view layer's viewport visibility; it does not
   disable rendering. **Restore** respects helpers that were already hidden before
@@ -191,6 +195,8 @@ camera afterwards. The `?` header button opens this section.
 Culled geometry is grouped for reversible hiding. **Show Full Scene / Show Culled
 Scene** affects the viewport only: renders stay culled until you click **Restore
 Collections**, which restores the original collection memberships and visibility.
+Results saved by an older version while showing the full scene had renders
+unculled too; the next **Show Culled Scene** culls renders again.
 Collection and scene references make restoration durable across renaming and
 saving/reopening the project.
 
@@ -231,12 +237,14 @@ collisions on every animation frame.
   switches and a remove button. A garment row reads "(no viewport trim)", "(no
   render trim)" or "(no trim)" when its visibility switches mean it contributes
   nothing there. **Add Selected Garments** extends the setup; rebuild afterwards.
-- **Options** (closed): **Strand Root** and **Extra Clearance**, plus the last root
+- **Options** (closed): **Strand Root** and **Extra Clearance**, plus the last
+  build's summary ("Last build: N / M strands trimmed") and the last root
   detection summary. **Auto** infers each root from the attachment surface, then
   endpoint thickness, then stored point order. If the wrong end survives, choose
   **First point** or **Last point** and rebuild.
-- The **⋯** menu holds **Check Saved Inputs** and **Remove Setup**. Remove Setup
-  asks for confirmation, then restores the authored groom.
+- The **⋯** menu holds **Check Saved Inputs** and **Remove Setup**, available once
+  the selected hair has a setup. Remove Setup asks for confirmation, then restores
+  the authored groom.
 
 **Full / Low / Hide** control viewport detail. Renders use Full retained strand
 detail and the separate garment **Render** switches. **Show Original** affects
@@ -279,7 +287,9 @@ Preset**.
 - Baselines are captured automatically and saved in the `.blend`. **Set Baseline**
   sets a new baseline from the current source sizes, and is disabled unless
   Reduction is 0 ("Set Reduction to 0 first"), so scaled sizes can never overwrite
-  the originals. Recapture after changing a light's type or area shape.
+  the originals. After changing a light's type or area shape, use **Set Baseline**
+  again at Reduction 0; until then that light is skipped, and **Operation
+  Details** says so.
 - **Refresh Targets** handles objects moved between collections. At Reduction 0,
   it and the slider only restore lights that already have a baseline; they never
   capture new baselines or split shared light data. At 0, a baseline below
@@ -313,7 +323,9 @@ original snapshot. The snapshot is saved in the `.blend`; unrelated scene settin
 are left alone. The suggested values are a starting point for iteration and can
 increase memory use and render time.
 
-**Save Startup File** and **Restore Startup File** ask for confirmation first.
+**Save Startup File** and **Restore Startup File** ask for confirmation first;
+Restore's confirmation names what it returns to (Blender's factory startup or the
+backup file).
 Saving applies the preset and stores the entire current scene and layout, including
 its objects, as Blender's startup file. Prepare the scene you want for new projects
 first. An existing `startup.blend` is copied to a uniquely named
@@ -426,8 +438,12 @@ ratio is retained apart from rounding odd pixel dimensions.
   references together. Original files and original image pixels are not resized
   or overwritten.
 - The status line shows the last result (images, skipped and failed counts, with a
-  details button). While running it reads "Preparing 3 of 14: <name> (Esc to
-  stop)"; **Esc** stops after completed images and keeps their alternatives.
+  details button). While running it reads "Preparing textures… (Esc to stop)",
+  then "Preparing 3 of 14: <name> (Esc to stop)"; **Esc** stops after completed
+  images and keeps their alternatives. When tracked references use a mix of
+  original and half-resolution images (for example after **Esc**), it reads
+  "Mixed resolutions in use"; choose **Original** or **Half Resolution** to make
+  them match.
 - A warning appears when the file is unsaved and no output folder is set: copies
   would go to Blender's user folder.
 
@@ -435,8 +451,9 @@ ratio is retained apart from rounding odd pixel dimensions.
 By default, alternatives go into `helix_texture_variants/` beside the saved
 project, or Blender's user data directory when the project is unsaved.
 
-**Textures (N)** (closed): a one-line memory estimate at the top, then the tracked
-list with each image's actual size pair.
+**Textures (N)** (closed): a one-line estimate at the top, such as "14 textures ·
+est. VRAM 3.1 GB → 0.8 GB" (in MB when below 1 GB), then the tracked list with
+each image's actual size pair.
 
 **⋯ menu**: **Refresh Statistics** and **Texture Details**.
 
@@ -459,7 +476,7 @@ later refresh its pair, that edited image is retained with a fake user; save or
 pack those image edits separately. Replacing a tracked reference with
 an unrelated image is respected by subsequent switches.
 
-Memory figures are estimates for the tracked image pixels, not live RAM or VRAM
+The VRAM figures are estimates for the tracked image pixels, not live
 measurements, and they exclude other resources. The panel reads a saved snapshot
 so keeping it open does not scan the scene during viewport navigation or
 playback. Setup, resolution switches, and canceled setup update the snapshot
@@ -467,13 +484,13 @@ automatically. After manually replacing textures or changing scene references,
 use **⋯ → Refresh Statistics** to update the figures and resolution status. Files
 saved with an older version may need one refresh to populate their first snapshot.
 
-RAM estimates use decoded channel data; VRAM estimates use
-uncompressed RGBA8, RGBA16F, or RGBA32F data with a complete mip chain. Half width
-and half height use approximately one quarter of the pixel storage, a roughly 75%
-reduction. Actual memory depends on GPU texture formats, mipmaps, Blender's image
-cache, and which images are loaded. Retaining originals allows instant
-restoration, but Blender may keep both image buffers in RAM; switching resolution
-does not promise an immediate drop in the operating system's reported memory use.
+The estimates use uncompressed RGBA8, RGBA16F, or RGBA32F data with a complete
+mip chain. Half width and half height use approximately one quarter of the pixel
+storage, a roughly 75% reduction. Actual memory depends on GPU texture formats,
+mipmaps, Blender's image cache, and which images are loaded. Retaining originals
+allows instant restoration, but Blender may keep both image buffers in RAM;
+switching resolution does not promise an immediate drop in the operating system's
+reported memory use.
 Downscaled images use PNG for byte images and full-precision OpenEXR for
 floating-point images; file compression size is not a measurement of texture
 memory.

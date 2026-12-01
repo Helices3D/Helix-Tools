@@ -52,7 +52,9 @@ Every tool panel follows one skeleton, so learning one teaches the rest:
   a context line, at most 4 inputs, the primary button, one status line, and at
   most one warning line when something needs attention.
 - **R3 Sections.** At most two folded sections: `Options` (closed) and one list.
-  Light Control is the exception, with `Shadow Detail` and `Render Preset`.
+  Light Control is one exception, with `Shadow Detail` and `Render Preset`.
+  Cloth Cache Manager is the other: its cage list is split into one folded
+  section per model group, followed by `Options`.
 - **R4 Help.** No help text in panels: no About sections, Quick Guide popups or
   caveat labels. Explanations go in tooltips and the `?` docs.
 - **R5 Labels.** A button's visible text equals its operator's `bl_label`. Only
