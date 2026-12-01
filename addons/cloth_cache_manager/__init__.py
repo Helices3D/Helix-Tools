@@ -22,8 +22,8 @@ from bpy.props import BoolProperty, PointerProperty
 
 from ._groups import GROUP_PROPERTY_NAME, cloth_groups, model_override_poll
 from ._settings import configure_preferences, set_confirmation_enabled, should_confirm_reset
-from ._updates.ui import section, setup_layout
-from ._updates import create_updater, sidebar as _sidebar
+from ._updates.ui import primary, section, setup_layout, tool_header
+from ._updates import create_updater, scene_cache, sidebar as _sidebar
 
 _PACKAGE = __package__.rsplit(".", 1)[-1]
 
@@ -77,16 +77,17 @@ def cached_frame_count(cache):
     return int(match.group(1)) if match else None
 
 
-def cloth_targets(context):
+def cloth_targets(context, objects=None):
     """Return checked, editable scene cloth modifiers in the current view layer.
 
     Every modifier is considered, including hidden modifiers. No selection or
     visibility is changed to make excluded or linked objects accessible.
+    ``objects`` lets the panel pass cages it resolved from cached names.
     """
     if getattr(context, "scene", None) is None or getattr(context, "view_layer", None) is None:
         raise ValueError("A scene and active view layer are required")
     targets, skipped = [], []
-    for obj in context.scene.objects:
+    for obj in (context.scene.objects if objects is None else objects):
         if not getattr(obj, PROPERTY_NAME, False):
             continue
         modifiers = [modifier for modifier in obj.modifiers if modifier.type == "CLOTH"]
@@ -195,6 +196,18 @@ def process_caches(context, action):
     return result
 
 
+def summary(processed, unchanged, skipped, failed, *, verb="Baked"):
+    """One line of counts; zero counts other than ``processed`` are omitted."""
+    parts = [f"{verb} {processed}"]
+    for count, word in ((unchanged, "unchanged"), (skipped, "skipped"), (failed, "failed")):
+        if count:
+            parts.append(f"{count} {word}")
+    return " · ".join(parts)
+
+
+MAX_REPORTED_ITEMS = 3
+
+
 def _report_batch(operator, context, action):
     try:
         result = process_caches(context, action)
@@ -202,16 +215,15 @@ def _report_batch(operator, context, action):
         operator.report({"WARNING"}, str(error))
         return {"CANCELLED"}
     if not (result.processed or result.unchanged or result.skipped or result.failed):
-        operator.report({"WARNING"}, "Check at least one cloth object in the Cloth Objects list")
+        operator.report({"WARNING"}, "Check at least one cage")
         return {"CANCELLED"}
-    for detail in result.details:
-        operator.report({"WARNING"}, detail)
-    verb = "Promoted" if action == "BAKE" else "Reset"
+    parts = [summary(result.processed, result.unchanged, result.skipped, result.failed,
+                     verb="Baked" if action == "BAKE" else "Reset")]
+    parts.extend(result.details[:MAX_REPORTED_ITEMS])
+    if len(result.details) > MAX_REPORTED_ITEMS:
+        parts.append(f"+{len(result.details) - MAX_REPORTED_ITEMS} more")
     severity = {"WARNING"} if result.failed or result.skipped else {"INFO"}
-    operator.report(severity, (
-        f"{verb} {result.processed} cloth caches; {result.unchanged} unchanged, "
-        f"{result.skipped} skipped, {result.failed} failed"
-    ))
+    operator.report(severity, "\n".join(parts))
     return {"FINISHED"} if result.processed or result.unchanged else {"CANCELLED"}
 
 
@@ -304,6 +316,35 @@ class CLOTH_OT_SetIncluded(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def _cage_groups(scene):
+    """Cached plain-value groups: (label, section_id, is_rig, cage names)."""
+    def compute():
+        return tuple(
+            (group.label, group.key, group.model is not None and group.model.type == "ARMATURE",
+             tuple(obj.name for obj in group.objects))
+            for group in cloth_groups(scene)
+        )
+    return scene_cache.get(scene, "cloth_cache_manager.groups", compute)
+
+
+def _cloth_modifiers(obj):
+    return [modifier for modifier in obj.modifiers if modifier.type == "CLOTH"]
+
+
+def _draw_cache_toggles(row, modifier):
+    row.prop(modifier, "show_viewport", text="", icon=(
+        "RESTRICT_VIEW_OFF" if modifier.show_viewport else "RESTRICT_VIEW_ON"
+    ))
+    row.prop(modifier, "show_render", text="", icon=(
+        "RESTRICT_RENDER_OFF" if modifier.show_render else "RESTRICT_RENDER_ON"
+    ))
+
+
+def _status_text(cache):
+    status = "Baked" if cache.is_baked else "Unbaked"
+    return status + (" · outdated" if cache.is_outdated else "")
+
+
 class VIEW3D_PT_ClothManager(bpy.types.Panel):
     bl_idname = "VIEW3D_PT_ClothManager"
     bl_space_type = "VIEW_3D"
@@ -319,98 +360,91 @@ class VIEW3D_PT_ClothManager(bpy.types.Panel):
     def poll(cls, context):
         return _sidebar.visible("cloth_cache_manager", context)
 
+    def draw_header_preset(self, context):
+        tool_header(self.layout, docs="docs/usage.md#cloth-cache-manager", menu="CLOTH_MT_more")
+
     def draw(self, context):
         layout = self.layout
         setup_layout(layout)
-        cloth_objects = [obj for obj in context.scene.objects if any(
-            modifier.type == "CLOTH" for modifier in obj.modifiers
-        )]
-        if not cloth_objects:
+        scene = context.scene
+        groups = _cage_groups(scene)
+        if not groups:
             layout.label(text="Add Cloth physics to an object to begin", icon="INFO")
             return
+        # Names come from the cache; objects are resolved by name, not scanned.
+        resolved = [[scene.objects.get(name) for name in names] for *_, names in groups]
+        resolved = [[obj for obj in objects if obj is not None] for objects in resolved]
+        cages = [obj for objects in resolved for obj in objects]
+        included = [obj for obj in cages if getattr(obj, PROPERTY_NAME, False)]
+        modifiers = [modifier for obj in included for modifier in _cloth_modifiers(obj)]
+        baked = sum(modifier.point_cache.is_baked for modifier in modifiers)
+        outdated = sum(modifier.point_cache.is_outdated for modifier in modifiers)
+        layout.label(text=f"{len(included)} of {len(cages)} cages · {baked} baked · {outdated} outdated",
+                     icon="MOD_CLOTH")
+        targets, _ = cloth_targets(context, cages)
+        in_object_mode = context.mode == "OBJECT"
+        primary(layout, CLOTH_OT_BakeFromCache.bl_idname, icon="FILE_TICK",
+                enabled=in_object_mode and bool(targets))
+        reset = layout.column()
+        reset.enabled = in_object_mode and bool(targets)
+        reset.operator(CLOTH_OT_ResetBakes.bl_idname, icon="FILE_REFRESH")
+        if not in_object_mode:
+            layout.label(text="Use Object Mode", icon="INFO")
+        elif not included:
+            layout.label(text="Check at least one cage", icon="INFO")
+        elif not targets:
+            layout.label(text="Checked cages are unavailable", icon="INFO")
 
-        operations = section(layout, "Batch Cache Actions", icon="MOD_PHYSICS", package=_PACKAGE, section_id="cache_actions")
-        if operations is not None:
-            targets, _ = cloth_targets(context)
-            operations.label(text=f"{len(targets)} cloth caches included", icon="MOD_CLOTH")
-            actions = operations.column(align=True)
-            actions.enabled = context.mode == "OBJECT" and bool(targets)
-            bake = actions.column(align=True)
-            bake.scale_y = 1.25
-            bake.operator(CLOTH_OT_BakeFromCache.bl_idname, text="Cache to Bake", icon="FILE_TICK")
-            actions.operator(CLOTH_OT_ResetBakes.bl_idname, icon="FILE_REFRESH")
-            if context.mode != "OBJECT":
-                operations.label(text="Use Object Mode for cache actions", icon="INFO")
-            elif not targets:
-                has_checked = any(getattr(obj, PROPERTY_NAME, False) for obj in cloth_objects)
-                operations.label(text="Checked objects are unavailable" if has_checked else "Check cloth objects below", icon="INFO")
-
-        objects = section(layout, "Cloth Objects", icon="OBJECT_DATAMODE", package=_PACKAGE, section_id="cloth_objects")
-        if objects is not None:
-            checks = objects.row(align=True)
-            checks.enabled = any(_object_skip_reason(context, obj) is None for obj in cloth_objects)
-            checks.operator(CLOTH_OT_SetIncluded.bl_idname, text="Check All", icon="CHECKBOX_HLT").include = True
-            checks.operator(CLOTH_OT_SetIncluded.bl_idname, text="Uncheck All", icon="CHECKBOX_DEHLT").include = False
-        for group in cloth_groups(context.scene, cloth_objects):
-            icon = "ARMATURE_DATA" if group.model is not None and group.model.type == "ARMATURE" else "OUTLINER_OB_MESH"
-            objects = section(layout, f"{group.label} ({len(group.objects)})",
-                              icon=icon, package=_PACKAGE, section_id=group.key)
-            if objects is None:
+        for (label, key, is_rig, _), objects in zip(groups, resolved):
+            body = section(layout, f"{label} ({len(objects)})",
+                           icon="ARMATURE_DATA" if is_rig else "OUTLINER_OB_MESH",
+                           package=_PACKAGE, section_id=key)
+            if body is None:
                 continue
-            for obj in group.objects:
-                column = objects.column(align=True)
+            for obj in objects:
+                column = body.column(align=True)
+                cloths = _cloth_modifiers(obj)
                 row = column.row(align=True)
                 row.use_property_split = False
                 row.enabled = obj.is_editable
-                row.prop(obj, PROPERTY_NAME, text="")
-                row.label(text=obj.name, icon="OBJECT_DATAMODE")
-                in_layer = obj.name in context.view_layer.objects
-                if not in_layer:
-                    column.label(text="Excluded from this view layer; skipped", icon="INFO")
-                elif not obj.is_editable or obj.data is not None and not obj.data.is_editable:
-                    column.label(text="Linked or non-editable; skipped", icon="LINKED")
-                for modifier in obj.modifiers:
-                    if modifier.type != "CLOTH":
-                        continue
+                row.prop(obj, PROPERTY_NAME, text=obj.name)
+                for index, modifier in enumerate(cloths):
                     cache = modifier.point_cache
-                    row = column.row(align=True)
-                    row.enabled = obj.is_editable
-                    row.label(text=modifier.name, icon="MOD_CLOTH")
-                    row.prop(modifier, "show_viewport", text="", icon=(
-                        "RESTRICT_VIEW_OFF" if modifier.show_viewport else "RESTRICT_VIEW_ON"
-                    ))
-                    row.prop(modifier, "show_render", text="", icon=(
-                        "RESTRICT_RENDER_OFF" if modifier.show_render else "RESTRICT_RENDER_ON"
-                    ))
-                    status = "Baked" if cache.is_baked else "Unbaked"
-                    if cache.is_outdated:
-                        status += " · outdated"
-                    column.label(text=status, icon="FILE_TICK" if cache.is_baked else "FILE_CACHE")
-                    column.label(text=cache.info or "No cache data")
-                    column.label(text=f"Frames {cache.frame_start}–{cache.frame_end}")
-                    if cache.use_external:
-                        column.label(text="External cache; skipped", icon="INFO")
-                objects.separator()
+                    icon = "FILE_TICK" if cache.is_baked else "FILE_CACHE"
+                    if len(cloths) == 1:
+                        row.label(text=_status_text(cache), icon=icon)
+                        _draw_cache_toggles(row, modifier)
+                    else:
+                        line = column.row(align=True)
+                        line.enabled = obj.is_editable
+                        line.separator(factor=2.0)
+                        line.label(text=modifier.name, icon="MOD_CLOTH")
+                        line.label(text=_status_text(cache), icon=icon)
+                        _draw_cache_toggles(line, modifier)
 
-        grouping = section(layout, "Grouping", icon="OUTLINER", package=_PACKAGE, section_id="grouping", default_closed=True)
-        if grouping is not None:
-            for obj in sorted(cloth_objects, key=lambda obj: obj.name.casefold()):
-                column = grouping.column(align=True)
-                column.enabled = obj.is_editable
-                column.label(text=obj.name, icon="MOD_CLOTH")
-                column.prop(obj, GROUP_PROPERTY_NAME, text="Model")
-
-        about = section(layout, "About", icon="INFO", package=_PACKAGE, section_id="about", default_closed=True)
-        if about is not None:
-            about.label(text="Play from cache start before baking.")
-            about.label(text="Bake keeps existing simulated frames.")
-            about.label(text="Missing frames are not simulated.")
-            about.label(text="Bake before jumping through animation.")
-            about.label(text="Reset needs replay; Undo cannot restore.")
-            about.label(text="Other physics may need replay too.")
+        options = section(layout, "Options", icon="PREFERENCES", package=_PACKAGE,
+                          section_id="options", default_closed=True)
+        if options is not None:
+            active = context.object
+            if active is not None and _cloth_modifiers(active):
+                options.prop(active, GROUP_PROPERTY_NAME)
+            else:
+                options.label(text="Select a cloth cage")
 
 
-CLASSES = (CLOTH_OT_BakeFromCache, CLOTH_OT_ResetBakes, CLOTH_OT_SetIncluded, VIEW3D_PT_ClothManager)
+class CLOTH_MT_more(bpy.types.Menu):
+    """Rare and maintenance actions, opened from the Cloth Cache Manager header."""
+    bl_idname = "CLOTH_MT_more"
+    bl_label = "More"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.operator(CLOTH_OT_SetIncluded.bl_idname, text="Check All", icon="CHECKBOX_HLT").include = True
+        layout.operator(CLOTH_OT_SetIncluded.bl_idname, text="Uncheck All", icon="CHECKBOX_DEHLT").include = False
+
+
+CLASSES = (CLOTH_OT_BakeFromCache, CLOTH_OT_ResetBakes, CLOTH_OT_SetIncluded, CLOTH_MT_more,
+           VIEW3D_PT_ClothManager)
 classes = CLASSES  # Preserve the supplied script's public class collection.
 _registered_classes = []
 _owned_properties = {}
@@ -421,7 +455,8 @@ def _registered_type(cls):
         namespace, name = cls.bl_idname.split(".", 1)
         identifier = f"{namespace.upper()}_OT_{name}"
         return bpy.types.Operator.bl_rna_get_subclass_py(identifier, None)
-    return bpy.types.Panel.bl_rna_get_subclass_py(cls.bl_idname, None)
+    base = bpy.types.Menu if issubclass(cls, bpy.types.Menu) else bpy.types.Panel
+    return base.bl_rna_get_subclass_py(cls.bl_idname, None)
 
 
 def register():

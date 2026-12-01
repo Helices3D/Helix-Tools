@@ -83,8 +83,8 @@ BASELINE_CONTROLS = {
          "helix.hair_cull_add_items", "helix.hair_cull_validate", "helix.hair_cull_remove"},
     ),
     "cloth_cache_manager": (
-        {"cloth_tool_selected", "show_viewport", "show_render"},
-        {"cloth_manager.bake_from_cache", "cloth_manager.reset_bakes"},
+        {"cloth_tool_selected", "show_viewport", "show_render", "cloth_tool_model"},
+        {"cloth_manager.bake_from_cache", "cloth_manager.reset_bakes", "cloth_manager.set_included"},
     ),
     "texture_resolution": (
         {"threshold", "include_shared"},
@@ -332,6 +332,13 @@ class SidebarDrawTests(unittest.TestCase):
         obj.cloth_tool_selected = True
         return obj
 
+    def cloth_named(self, name):
+        obj = self.mesh(name)
+        modifier = obj.modifiers.new(f"{name} Cloth", "CLOTH")
+        modifier.settings.quality = 1
+        obj.cloth_tool_selected = True
+        return obj
+
     def hair(self, *, built=False):
         self.source = make_hair("Sidebar Hair")
         self.garment = make_garment("Sidebar Garment")
@@ -571,6 +578,11 @@ class SidebarDrawTests(unittest.TestCase):
         collect("jump_by_time")
         self.metadata.helix_hair_cull.mode = "LOW"
         collect("hair_contact_culler")
+        # The model override is only drawn for the active cloth cage.
+        cage = next(obj for obj in self.scene.objects
+                    if any(m.type == "CLOTH" for m in obj.modifiers))
+        bpy.context.view_layer.objects.active = cage
+        collect("cloth_cache_manager")
         settings = self.scene.area_light_shadow_control
         settings.scope = "COLLECTIONS"
         collection = bpy.data.collections.new("Feature inventory light targets")
@@ -810,7 +822,7 @@ class SidebarDrawTests(unittest.TestCase):
         group.objects.link(unrelated)
         self.assert_closed_draws(panel)
 
-    def test_cloth_objects_section_keeps_real_cache_controls_and_later_about(self):
+    def test_cloth_sections_keep_real_cache_controls_for_unchecked_cages_and_options(self):
         cloth = self.cloth()
         unchecked = self.mesh("Unchecked Cloth")
         unchecked.modifiers.new("Other Cloth", "CLOTH")
@@ -818,10 +830,61 @@ class SidebarDrawTests(unittest.TestCase):
         cloth.modifiers[0].show_render = False
         panel = self.panels["cloth_cache_manager"][0]
         opened = self.assert_closed_draws(panel)
-        self.assertIn("Cloth Objects", [title for _, title, _ in opened.headers])
-        self.assertEqual(sum(call[:2] == ("prop", "cloth_tool_selected")
-                             for calls in opened.calls.values() for call in calls), 2)
-        self.assertIn("About", [title for _, title, _ in opened.headers])
+        titles = [title for _, title, _ in opened.headers]
+        self.assertEqual(titles[-1], "Options")
+        self.assertEqual(sum(c["identifier"] == "cloth_tool_selected" for c in opened.controls), 2)
+        self.assertEqual(sum(c["identifier"] == "show_render" for c in opened.controls), 2)
+
+    def test_each_cage_is_one_row_without_cache_detail_lines(self):
+        for index in range(3):
+            self.cloth_named(f"Cage {index}")
+        trace = self.draw(self.panels["cloth_cache_manager"][0])
+        labels = [e[1] for calls in trace.calls.values() for e in calls if e[0] == "label"]
+        self.assertFalse([l for l in labels if l.startswith("Frames ") or l == "No cache data"])
+        self.assertEqual(sum(1 for c in trace.controls if c["identifier"] == "cloth_tool_selected"), 3)
+
+    def test_sections_are_groups_plus_options(self):
+        self.cloth()
+        trace = self.draw(self.panels["cloth_cache_manager"][0])
+        titles = [h[1] for h in trace.headers]
+        for removed in ("Cloth Objects", "Grouping", "About"):
+            self.assertNotIn(removed, titles)
+        self.assertEqual(titles[-1], "Options")
+        self.assertEqual(trace.headers[-1][0], "helix_tools.cloth_cache_manager.options")
+        self.assertTrue(dict(trace.panels)["helix_tools.cloth_cache_manager.options"])
+
+    def test_model_override_is_shown_for_the_active_cage_only(self):
+        cages = [self.cloth_named(f"Cage {i}") for i in range(3)]
+        bpy.context.view_layer.objects.active = cages[1]
+        controls = self.draw(self.panels["cloth_cache_manager"][0]).controls
+        self.assertEqual([c["data"] for c in controls if c["identifier"] == "cloth_tool_model"], [cages[1]])
+        bpy.context.view_layer.objects.active = self.mesh("Not A Cage")
+        trace = self.draw(self.panels["cloth_cache_manager"][0])
+        self.assertFalse([c for c in trace.controls if c["identifier"] == "cloth_tool_model"])
+        self.assertIn(("label", "Select a cloth cage", "NONE"),
+                      trace.calls["helix_tools.cloth_cache_manager.options"])
+
+    def test_cloth_menu_holds_check_and_uncheck_all(self):
+        self.cloth()
+        trace = self.draw(self.panels["cloth_cache_manager"][0])
+        menu = [c for c in trace.controls if c["section"] == "menu:CLOTH_MT_more"]
+        self.assertEqual({c["text"] for c in menu}, {"Check All", "Uncheck All"})
+
+    def test_cloth_group_discovery_is_cached_and_not_rescanned_in_draw(self):
+        for index in range(2):
+            self.cloth_named(f"Cage {index}")
+        module = self.modules["cloth_cache_manager"]
+        panel = self.panels["cloth_cache_manager"][0]
+        was_installed = module.scene_cache._state().installed
+        module.scene_cache.install()
+        try:
+            with mock.patch.object(module, "cloth_groups", wraps=module.cloth_groups) as groups:
+                self.draw(panel)
+                self.draw(panel)
+            self.assertLessEqual(groups.call_count, 1)
+        finally:
+            if not was_installed:
+                module.scene_cache.uninstall()
 
     def test_cloth_model_sections_collapse_independently_and_keep_every_cage(self):
         models = [self.mesh(name) for name in ("Orc A", "Orc B")]
