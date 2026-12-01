@@ -198,6 +198,7 @@ class LightingTests(unittest.TestCase):
                 addon._refresh_startup_restore_available()
         receipt = mock.Mock()
         receipt.is_file.return_value = True
+        receipt.read_bytes.return_value = self.startup_receipt("factory")
         with mock.patch.object(addon, "_startup_paths", return_value=(None, None, receipt)):
             addon._startup_load_post(None)
             self.assertTrue(addon.startup_restore_available())
@@ -207,6 +208,41 @@ class LightingTests(unittest.TestCase):
                 addon.ALSC_OT_restore_startup.execute(mock.Mock(), bpy.context)
         self.assertFalse(addon.startup_restore_available())
         self.assertIn(addon._startup_load_post, bpy.app.handlers.load_post)
+
+    @staticmethod
+    def startup_receipt(previous, backup=""):
+        return json.dumps({
+            "version": 1, "previous": previous, "backup": backup,
+            "previous_sha256": "b" * 64 if previous == "custom" else "",
+            "written_sha256": "a" * 64, "latest_backup": backup,
+        }).encode("utf-8")
+
+    def test_restore_startup_confirmation_names_what_it_restores_without_reading_files(self):
+        backup = "startup.helix-tools-backup-20261201T000000000000Z-0123abcd.blend"
+        cases = (
+            (self.startup_receipt("factory"), "Blender's factory startup"),
+            (self.startup_receipt("custom", backup), backup),
+            (b"not a receipt", "the startup from before the first save"),
+        )
+        self.addCleanup(addon._refresh_startup_restore_available)
+        for data, expected in cases:
+            with self.subTest(expected=expected):
+                receipt = mock.Mock()
+                receipt.is_file.return_value = True
+                receipt.read_bytes.return_value = data
+                with mock.patch.object(addon, "_startup_paths", return_value=(None, None, receipt)):
+                    addon._startup_load_post(None)
+                self.assertTrue(addon.startup_restore_available())
+                context, operator, event = mock.Mock(), mock.Mock(), mock.Mock()
+                disk = AssertionError("disk read in invoke")
+                with mock.patch.object(addon, "_startup_paths", side_effect=disk) as paths, \
+                        mock.patch("pathlib.Path.read_bytes", side_effect=disk) as read:
+                    addon.ALSC_OT_restore_startup.invoke(operator, context, event)
+                paths.assert_not_called()
+                read.assert_not_called()
+                message = context.window_manager.invoke_confirm.call_args.kwargs["message"]
+                self.assertIn(expected, message)
+                self.assertNotIn("\n", message)
 
     def test_startup_operators_confirm_in_one_line(self):
         for cls, title, confirm in ((addon.ALSC_OT_save_startup, "Save Startup File?", "Save"),
@@ -393,7 +429,8 @@ class LightingTests(unittest.TestCase):
         area.data.size = 9
         bpy.ops.alsc.refresh_sizes()
         self.assertNear(area.data.size, 9)
-        self.assertIn("capture current sizes again", self.settings.last_errors)
+        self.assertIn("use Set Baseline (header menu) at Reduction 0", self.settings.last_errors)
+        self.assertNotIn("capture current sizes", self.settings.last_errors)
         bpy.ops.alsc.restore_sizes()
         self.assertNear(area.data.size, 9)
         self.assertGreater(self.settings.last_skipped, 0)

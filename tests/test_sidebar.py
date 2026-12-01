@@ -142,6 +142,18 @@ class Layout:
         self.root = root
         self.parent = parent
         self._enabled = self._active = True
+        self._split = None
+
+    @property
+    def use_property_split(self):
+        # Like UILayout, a sub-layout inherits property split until it sets its own.
+        if self._split is not None:
+            return self._split
+        return self.parent.use_property_split if self.parent is not None else False
+
+    @use_property_split.setter
+    def use_property_split(self, value):
+        self._split = bool(value)
 
     @property
     def enabled(self):
@@ -176,11 +188,12 @@ class Layout:
         self._record(method)
         return Layout(self.trace, section=self.section, root=False, parent=self, extra=self.extra)
 
-    def _control(self, kind, identifier, *, data=None, properties=None, text=None):
+    def _control(self, kind, identifier, *, data=None, properties=None, text=None, expand=False):
         self.trace.controls.append({
             "kind": kind, "identifier": identifier, "data": data,
             "properties": properties, "section": self.section, "text": text,
             "enabled": self.enabled, "active": self.active,
+            "expand": expand, "split": self.use_property_split,
         })
 
     def panel(self, identifier, *, default_closed=False):
@@ -219,7 +232,7 @@ class Layout:
         if data.bl_rna.properties.get(property_name) is None:
             raise AssertionError(f"Unknown RNA field: {property_name}")
         self._record("prop", property_name, _freeze(getattr(data, property_name)))
-        self._control("prop", property_name, data=data)
+        self._control("prop", property_name, data=data, expand=bool(kwargs.get("expand")))
 
     def operator(self, identifier, **kwargs):
         namespace, name = identifier.split(".", 1)
@@ -979,6 +992,64 @@ class SidebarDrawTests(unittest.TestCase):
         self.assertIn(("operator", "helix.hair_cull_build"), trace.root_calls)
         self.assertTrue(all(c["available"] for c in trace.controls
                             if c["section"] == "menu:HAIR_MT_more"))
+
+    def test_hair_options_show_the_last_build_summary(self):
+        self.hair(built=True)
+        trace = self.draw(self.panels["hair_contact_culler"][0])
+        labels = [e[1] for e in trace.calls["helix_tools.hair_contact_culler.advanced"] if e[0] == "label"]
+        self.assertIn("Last build: 1 / 1 strands trimmed", labels)
+        self.metadata.helix_hair_cull.stats = ""
+        trace = self.draw(self.panels["hair_contact_culler"][0])
+        labels = [e[1] for e in trace.calls["helix_tools.hair_contact_culler.advanced"] if e[0] == "label"]
+        self.assertFalse([label for label in labels if label.startswith("Last build")])
+
+    def test_expanded_enum_rows_turn_off_property_split(self):
+        self.populated_scene()
+        expanded = {}
+
+        def collect(package):
+            for panel in self.panels[package]:
+                for control in self.draw(panel).controls:
+                    if control["expand"]:
+                        expanded.setdefault(control["identifier"], set()).add(control["split"])
+
+        for package in MODULE_NAMES:
+            collect(package)
+        bpy.ops.object.armature_add()
+        bpy.ops.object.mode_set(mode="POSE")
+        try:
+            collect("smart_empty")
+        finally:
+            bpy.ops.object.mode_set(mode="OBJECT")
+        self.assertEqual(set(expanded), {"scope", "size_light_types", "mode", "jbt_input_mode", "bone_point"})
+        self.assertEqual({identifier: {False} for identifier in expanded}, expanded)
+
+    def test_jump_options_read_back_the_current_frame_as_external_time(self):
+        timeline = self.modules["jump_by_time"]
+        panel = self.panels["jump_by_time"][0]
+        self.scene.render.fps, self.scene.render.fps_base = 30, 1.0
+        self.scene.jbt_offset = 30
+        self.scene.frame_end = 2000
+        self.scene.frame_current = 1905
+        options = "helix_tools.jump_by_time.timeline_mapping"
+        trace = self.draw(panel)
+        self.assertEqual(trace.calls[options][-1], ("label", "Frame 1905 = 00:01:02.500 · 30 fps", "TIME"))
+        with mock.patch.object(timeline, "selected_fps", side_effect=ValueError("Frame rate must be above 0")):
+            trace = self.draw(panel)
+        self.assertFalse([e for e in trace.calls[options] if e[0] == "label"])
+        self.assertEqual(trace.root_calls[-1], ("label", "Frame rate must be above 0", "ERROR"))
+
+    def test_smart_empty_anchor_count_is_only_in_the_header_unless_empty(self):
+        panel = self.panels["smart_empty"][0]
+        section = "helix_tools.smart_empty.tracked_anchors"
+        trace = self.draw(panel)
+        self.assertEqual(trace.headers[1][1], "Anchors (0)")
+        self.assertIn(("label", "No anchors", "NONE"), trace.calls[section])
+        select_objects(self.mesh("Anchor Source"))
+        self.assertEqual(bpy.ops.object.add_smart_empty_baked(), {"FINISHED"})
+        trace = self.draw(panel)
+        self.assertEqual(trace.headers[1][1], "Anchors (1)")
+        self.assertFalse([e for e in trace.calls[section] if e[0] == "label" and "anchor" in e[1]])
 
     def test_cloth_model_sections_collapse_independently_and_keep_every_cage(self):
         models = [self.mesh(name) for name in ("Orc A", "Orc B")]

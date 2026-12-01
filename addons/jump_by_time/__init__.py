@@ -144,6 +144,20 @@ def status_line(scene):
     return f"\u2192 Frame {result}", "NONE"
 
 
+def current_time_line(scene):
+    """Reverse lookup for the Options section: the external time at the current frame.
+
+    For example ``Frame 1905 = 00:01:02.500 · 30 fps``. Returns None when the frame
+    rate is unusable; the main status line already names that problem.
+    """
+    try:
+        fps = selected_fps(scene)
+        elapsed = format_timestamp((scene.frame_current - scene.jbt_offset) / fps)
+    except (ValueError, OverflowError, ZeroDivisionError):
+        return None
+    return f"Frame {scene.frame_current} = {elapsed} · {fps:.6g} fps"
+
+
 def _jump_on_edit(scene, context):
     """Jump when a time input is edited in a 3D Viewport; scripts, drivers and file loads never move the playhead."""
     area = getattr(context, "area", None)
@@ -325,7 +339,10 @@ class JBT_PT_panel(bpy.types.Panel):
         scene = context.scene
         _requested, _result, error = _evaluate(scene)
 
-        layout.prop(scene, "jbt_input_mode", text="Format", expand=True)
+        row = layout.row()
+        row.use_property_split = False  # Expanded enum rows fill the row; the label stays beside them.
+        row.label(text="Format")
+        row.prop(scene, "jbt_input_mode", text="Format", expand=True)
         if scene.jbt_input_mode == "TIMESTAMP":
             layout.prop(scene, "jbt_timestamp")
         else:
@@ -344,6 +361,9 @@ class JBT_PT_panel(bpy.types.Panel):
             if not scene.jbt_use_scene_fps:
                 options.prop(scene, "jbt_fps_override", text="Frame Rate")
             options.prop(scene, "jbt_range_policy", text="Outside Range")
+            current = current_time_line(scene)
+            if current:
+                options.label(text=current, icon="TIME")
 
 
 classes = (JBT_OT_jump, JBT_OT_align_offset, JBT_PT_panel)

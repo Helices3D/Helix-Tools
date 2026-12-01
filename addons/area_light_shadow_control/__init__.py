@@ -2,7 +2,8 @@
 """Light-source sizing and Eevee shadow controls for Blender 5.2.2 LTS.
 
 Physical emitter dimensions are always calculated from a saved baseline, never
-from the previous slider result. No handlers run when opening a project.
+from the previous slider result. No sizing handlers run when opening a project;
+a load handler only refreshes whether a saved startup file can be restored.
 """
 
 bl_info = {
@@ -49,8 +50,12 @@ _SCENE_PROPERTY_OWNED = False
 # Whether a tool-saved startup can be restored. Polls read this flag instead of
 # the disk; register(), file loads and both startup operators refresh it.
 _STARTUP_RESTORE_AVAILABLE = False
+# What that restore returns to: 'factory', a backup file name, or '' when unknown.
+_STARTUP_RESTORE_TARGET = ""
 _EXPECTED_ERRORS = (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError)
 NO_STATUS = "No changes yet."
+# Names the button that recaptures a baseline; it lives in the panel header menu.
+RECAPTURE_HINT = "use Set Baseline (header menu) at Reduction 0"
 
 
 def _key(item):
@@ -236,7 +241,7 @@ def _restore_light(light):
     if value is None:
         return False
     if light.type != value["type"] or (light.type == 'AREA' and light.shape != value["shape"]):
-        raise ValueError("light type or area shape changed; capture current sizes again")
+        raise ValueError(f"light type or area shape changed; {RECAPTURE_HINT}")
     if light.type == 'AREA':
         light.size = value["x"]
         if light.shape in {'RECTANGLE', 'ELLIPSE'}:
@@ -308,7 +313,7 @@ def _restore_baselines(scene, settings):
             continue
         if light.type != value["type"] or (light.type == 'AREA' and light.shape != value["shape"]):
             skipped += 1
-            errors.append(f"{light.name}: type or shape changed; capture current sizes again")
+            errors.append(f"{light.name}: type or shape changed; {RECAPTURE_HINT}")
             continue
         if _at_baseline(light, value):
             continue
@@ -364,7 +369,7 @@ def _scale_scene(scene):
                 value = _capture(light, settings.minimum_size)
             if value["type"] != light.type or (light.type == 'AREA' and value["shape"] != light.shape):
                 changed_shape += 1
-                errors.append(f"{light.name}: type or shape changed; capture current sizes again")
+                errors.append(f"{light.name}: type or shape changed; {RECAPTURE_HINT}")
                 active.append(light)
                 continue
             if light.type == 'AREA':
@@ -1090,18 +1095,41 @@ def _restore_startup():
 
 
 def _refresh_startup_restore_available():
-    """Check the disk once for a tool-saved startup; a missing or unusable config folder means False."""
-    global _STARTUP_RESTORE_AVAILABLE
+    """Check the disk once for a tool-saved startup; a missing or unusable config folder means False.
+
+    Also remembers what a restore returns to ('factory' or the backup file name),
+    so the confirmation can say so without reading files.
+    """
+    global _STARTUP_RESTORE_AVAILABLE, _STARTUP_RESTORE_TARGET
+    _STARTUP_RESTORE_TARGET = ""
     try:
-        _STARTUP_RESTORE_AVAILABLE = bool(_startup_paths()[2].is_file())
+        receipt = _startup_paths()[2]
+        _STARTUP_RESTORE_AVAILABLE = bool(receipt.is_file())
     except (OSError, ValueError):  # No usable configuration folder: nothing to restore.
         _STARTUP_RESTORE_AVAILABLE = False
+    if _STARTUP_RESTORE_AVAILABLE:
+        try:
+            record = _read_startup_receipt(receipt.read_bytes())
+            _STARTUP_RESTORE_TARGET = 'factory' if record["previous"] == 'factory' else record["backup"]
+        except (OSError, ValueError):
+            pass  # Restore reports the problem; the confirmation stays general.
     return _STARTUP_RESTORE_AVAILABLE
 
 
 def startup_restore_available() -> bool:
     """Whether Restore Startup File has a restore point, from the cached flag (no disk access)."""
     return _STARTUP_RESTORE_AVAILABLE
+
+
+def restore_startup_message():
+    """One-line confirmation naming what Restore Startup File returns to, from the cached state."""
+    if _STARTUP_RESTORE_TARGET == 'factory':
+        restores = "Future launches use Blender's factory startup."
+    elif _STARTUP_RESTORE_TARGET:
+        restores = f"Future launches use your earlier startup, backed up as {_STARTUP_RESTORE_TARGET}."
+    else:
+        restores = "Future launches use the startup from before the first save."
+    return f"{restores} This scene stays open; backups are kept."
 
 
 @bpy.app.handlers.persistent
@@ -1206,7 +1234,7 @@ class ALSC_OT_restore_startup(Operator):
     def invoke(self, context, event):
         return context.window_manager.invoke_confirm(
             self, event, title="Restore Startup File?",
-            message="Future launches use the startup from before the first save. This scene stays open; backups are kept.",
+            message=restore_startup_message(),
             confirm_text="Restore", icon='WARNING',
         )
 
@@ -1281,6 +1309,8 @@ class VIEW3D_PT_alsc_main(Panel):
         setup_layout(layout)
         lights, _ = _scope_counts(scene, settings)
         row = layout.row(align=True)
+        row.use_property_split = False  # Expanded enum rows fill the row; the label stays beside them.
+        row.label(text="Lights")
         row.prop(settings, "scope", text="Lights", expand=True)
         row.label(text=f"{lights} light{'s' if lights != 1 else ''}")
         if settings.scope == 'COLLECTIONS':
@@ -1293,7 +1323,10 @@ class VIEW3D_PT_alsc_main(Panel):
                 layout.label(text="Choose a collection.", icon='ERROR')
         primary(layout, "alsc.enable_eevee_shadows", icon='LIGHT', enabled=bool(lights),
                 text=None if scene.render.engine == 'BLENDER_EEVEE' else "Use Eevee & Enable Shadows")
-        layout.prop(settings, "size_light_types", text="Size", expand=True)
+        row = layout.row()
+        row.use_property_split = False
+        row.label(text="Size")
+        row.prop(settings, "size_light_types", text="Size", expand=True)
         row = layout.row(align=True)
         row.prop(settings, "size_reduction", text="Reduction", slider=True)
         row.label(text=f"{math.exp2(-float(settings.size_reduction)) * 100.0:.3g}%")

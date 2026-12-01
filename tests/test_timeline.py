@@ -150,6 +150,22 @@ class TimelineTests(unittest.TestCase):
         with patch.object(timeline, "selected_fps", side_effect=ValueError("Frame rate must be above 0")):
             self.assertEqual(timeline.status_line(self.scene), ("Frame rate must be above 0", "ERROR"))
 
+    def test_current_frame_reads_back_as_external_time(self):
+        self.scene.render.fps, self.scene.render.fps_base = 30, 1.0
+        self.scene.jbt_offset = 30
+        self.scene.frame_current = 1905
+        self.assertEqual(timeline.current_time_line(self.scene), "Frame 1905 = 00:01:02.500 · 30 fps")
+        self.scene.frame_current = 0
+        self.assertEqual(timeline.current_time_line(self.scene), "Frame 0 = -00:00:01.000 · 30 fps")
+        self.scene.render.fps, self.scene.render.fps_base = 24, 1.001
+        self.scene.frame_current = 54
+        self.assertEqual(timeline.current_time_line(self.scene), "Frame 54 = 00:00:01.001 · 23.976 fps")
+        self.scene.jbt_use_scene_fps = False
+        self.scene.jbt_fps_override = 12.0
+        self.assertEqual(timeline.current_time_line(self.scene), "Frame 54 = 00:00:02.000 · 12 fps")
+        with patch.object(timeline, "selected_fps", side_effect=ValueError("Frame rate must be above 0")):
+            self.assertIsNone(timeline.current_time_line(self.scene))
+
     def test_status_reports_invalid_timestamp_text(self):
         self.scene.jbt_input_mode = "TIMESTAMP"
         self.scene.jbt_timestamp = "nope"

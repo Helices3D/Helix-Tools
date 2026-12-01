@@ -147,6 +147,15 @@ def build_readiness(context,source=_LOOKUP,meta=_LOOKUP):
     return True,f'Ready: {source.name} and {len(others)} garment'+('s.' if len(others)!=1 else '.')
 
 
+def build_summary(settings):
+    """'N / M strands trimmed' from the last build's stored stats; never recomputed."""
+    try:
+        stats=json.loads(settings.stats) if settings.stats else {}
+        return f"{int(stats['trimmed_strands'])} / {int(stats['strands'])} strands trimmed"
+    except (KeyError,TypeError,ValueError):
+        return ''
+
+
 def _setup_available(cls,context):
     """Poll for actions on an existing setup; reads the cached setup lookup only."""
     if cached_bundle(getattr(context,'scene',None),resolve_source(context)) is None:
@@ -668,7 +677,10 @@ class HC_PT_panel(HelixPanel,bpy.types.Panel):
         elif not s.valid: wrapped_label(layout,s.status,context,icon='ERROR')
         primary(layout,HC_OT_build.bl_idname,text='Rebuild Hair Trim',icon='FILE_REFRESH',enabled=ready)
         view=layout.column(); view.enabled=s.valid and not s.preview_original
-        view.prop(s,'mode',text='Viewport',expand=True)
+        detail=view.row()
+        detail.use_property_split=False  # Expanded enum rows fill the row; the label stays beside them.
+        detail.label(text='Viewport')
+        detail.prop(s,'mode',text='Viewport',expand=True)
         if s.mode=='LOW': view.prop(s,'low_percent',text='Strands (%)')
         original=layout.row(); original.enabled=s.valid
         original.prop(s,'preview_original',toggle=True)
@@ -692,6 +704,8 @@ class HC_PT_panel(HelixPanel,bpy.types.Panel):
         if options is not None:
             options.prop(s,'root_mode',text='Strand Root')
             options.prop(s,'allowance',text='Extra Clearance')
+            summary=build_summary(s)
+            if summary: options.label(text=f'Last build: {summary}',icon='MOD_MASK')
             if s.root_summary: wrapped_label(options,f'Last root detection: {s.root_summary}',context,icon='CURVES')
 
 

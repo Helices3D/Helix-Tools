@@ -308,6 +308,17 @@ class CameraCullingTests(unittest.TestCase):
         self.assertFalse(group.hide_viewport)
         self.assertTrue(group.hide_render)
 
+    def test_compare_toggle_culls_renders_of_a_legacy_full_scene_state(self):
+        self.cube("Outside", 20)
+        group = self.scan()
+        # Older versions toggled renders too; their "full scene" state shows both.
+        group.hide_viewport = group.hide_render = False
+        self.assertEqual(bpy.ops.object.camera_cull_toggle(), {"FINISHED"})
+        self.assertTrue(group.hide_viewport and group.hide_render)
+        self.assertEqual(bpy.ops.object.camera_cull_toggle(), {"FINISHED"})
+        self.assertFalse(group.hide_viewport)
+        self.assertTrue(group.hide_render)
+
     def test_scan_blocker_reasons(self):
         s = self.scene
         self.assertIsNone(culler.scan_blocker(s))

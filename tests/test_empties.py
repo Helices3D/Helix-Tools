@@ -449,6 +449,21 @@ class SmartEmptyTests(unittest.TestCase):
         settings.rig = rig_a
         self.assertEqual(len(self.filtered_anchors()), 1)
 
+    def test_object_anchor_outside_the_chosen_rig_clears_the_rig_so_it_is_listed(self):
+        rig = self.make_rig("Chosen Rig")
+        bone_anchor = self.add_bone_anchor(rig)
+        settings = self.scene.helix_smart_empty_settings
+        self.assertEqual(settings.rig, rig)
+        self.activate(self.make_object("Plain Source"))
+        self.assertEqual(bpy.ops.object.add_smart_empty_baked(), {"FINISHED"})
+        anchor = bpy.context.active_object
+        self.assertIsNone(settings.rig)
+        self.assertEqual(self.scene.objects[settings.anchor_index], anchor)
+        self.assertEqual(set(self.filtered_anchors()), {bone_anchor, anchor})
+        # A new bone anchor still chooses its rig, as before.
+        self.add_bone_anchor(rig)
+        self.assertEqual(settings.rig, rig)
+
     def test_anchor_label_pluralizes(self):
         self.assertEqual([smart_empty.anchor_label(n) for n in (0, 1, 2)],
                          ["No anchors", "1 anchor", "2 anchors"])

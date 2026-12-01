@@ -587,6 +587,9 @@ class OBJECT_OT_camera_cull_toggle(bpy.types.Operator):
             return {"CANCELLED"}
         show_full = group.hide_viewport
         group.hide_viewport = not show_full
+        # Renders stay culled until Restore Collections. Files saved by older
+        # versions in "full scene" state also had renders unculled; fix that here.
+        group.hide_render = True
         self.report({"INFO"}, "Full scene shown" if show_full else "Culled scene shown")
         return {"FINISHED"}
 

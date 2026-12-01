@@ -379,6 +379,10 @@ class SMART_EMPTY_OT_add_baked(bpy.types.Operator):
 
         if rig:
             settings.rig = rig
+        elif not _in_list_scope(empty, settings):
+            # An object anchor is outside the chosen rig's list; show all anchors
+            # so the new one is listed where anchor_index points.
+            settings.rig = None
         settings.anchor_index = context.scene.objects.find(empty.name)
 
         self.report({'INFO'}, f"Created independent anchor: {empty.name}")
@@ -562,6 +566,7 @@ class SMART_EMPTY_PT_panel(bpy.types.Panel):
         settings = scene.helix_smart_empty_settings
         if context.mode == 'POSE' and context.active_pose_bone:
             row = layout.row(align=True)
+            row.use_property_split = False  # Expanded enum rows fill the row beside the bone label.
             row.label(text=f"Bone: {context.active_pose_bone.name}", icon='BONE_DATA')
             row.prop(settings, "bone_point", expand=True)
         elif context.mode == 'OBJECT' and context.active_object:
@@ -598,8 +603,10 @@ class SMART_EMPTY_PT_panel(bpy.types.Panel):
             row.enabled = rig is not None
             row.operator("object.smart_empty_rig_visibility", text="Hide", icon='HIDE_ON').action = 'HIDE'
             row.operator("object.smart_empty_rig_visibility", text="Restore", icon='HIDE_OFF').action = 'RESTORE'
-            manage.label(text=anchor_label(count))
-            if count:
+            if not count:
+                # The section header already shows the count; only the empty case needs words.
+                manage.label(text=anchor_label(count))
+            else:
                 manage.template_list(
                     "SMART_EMPTY_UL_anchors", "tracked_anchors", scene, "objects",
                     settings, "anchor_index", rows=min(5, count), maxrows=5,
