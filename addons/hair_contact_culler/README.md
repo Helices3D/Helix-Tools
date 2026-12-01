@@ -42,7 +42,7 @@ strand. Include the character body in the garment list only when intended.
   immediately. With overlapping garments, the earliest active contact wins.
 - Rebuild after changing pose, fit, hair positions/radii, root direction, or
   clearance. This is a fitted-pose tool; it does not solve new animation collisions.
-- **Maintenance → Remove Setup** restores the original groom.
+- **⋯ menu → Remove Setup** (it asks first) restores the original groom.
   **Show Original** is a temporary viewport comparison; it does not change renders.
 
 ## Supported inputs
@@ -58,6 +58,6 @@ Unsupported or stale inputs display the intact source until rebuilt. Contacts
 use garment surfaces; fully enclosed hair without surface contact is not culled.
 Procedural shading based on strand length or index can change after trimming.
 
-The panel's **Quick Guide** provides reminders. See [WORKFLOW.md](WORKFLOW.md)
+See [WORKFLOW.md](WORKFLOW.md)
 for detailed steps, troubleshooting, and limits; [PROVENANCE.md](PROVENANCE.md)
 and [LICENSE](LICENSE) cover origin and licensing.

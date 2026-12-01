@@ -42,3 +42,23 @@ def evaluated_data(source):
 
 def positions(data):
     return [tuple(point.vector) for point in data.attributes["position"].data]
+
+
+def prepared_inputs(case):
+    """Return (source, garment), both selected with the source active, breaking one input rule."""
+    source, garment = make_hair(), make_garment()
+    if case == "catmull_rom":
+        source.data.set_types(type="CATMULL_ROM")
+    elif case == "no_radius":
+        source.data.attributes.remove(source.data.attributes["radius"])
+    elif case == "two_materials":
+        for name in ("Hair Material A", "Hair Material B"):
+            source.data.materials.append(bpy.data.materials.new(name))
+    elif case == "non_uniform_scale":
+        source.scale = (1, 2, 1)
+    elif case == "shared_data":
+        bpy.context.scene.collection.objects.link(bpy.data.objects.new("Hair Twin", source.data))
+    elif case != "valid":
+        raise ValueError(case)
+    select_objects(garment, source)
+    return source, garment

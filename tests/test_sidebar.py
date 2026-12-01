@@ -79,7 +79,7 @@ BASELINE_CONTROLS = {
     ),
     "hair_contact_culler": (
         {"viewport", "render", "root_mode", "preview_original", "mode", "low_percent", "allowance"},
-        {"helix.hair_cull_help", "helix.hair_cull_build", "helix.hair_cull_remove_item",
+        {"helix.hair_cull_build", "helix.hair_cull_remove_item",
          "helix.hair_cull_add_items", "helix.hair_cull_validate", "helix.hair_cull_remove"},
     ),
     "cloth_cache_manager": (
@@ -703,14 +703,48 @@ class SidebarDrawTests(unittest.TestCase):
     def test_hair_before_build_preserves_ids_and_later_build_section(self):
         self.hair()
         panel = self.panels["hair_contact_culler"][0]
-        before_build = self.assert_closed_draws(panel)
-        self.assertEqual(len(before_build.panels), 2)
+        before_build = self.draw(panel)
+        self.assertEqual(self.draw(panel, mode="closed").root_calls, before_build.root_calls)
+        self.assertEqual(before_build.panels, [])
+        self.assertIn(("operator", "helix.hair_cull_build"), before_build.root_calls)
         addon = self.modules["hair_contact_culler"]
         self.metadata = addon.create_bundle(self.source, [self.garment])
         addon.compile_bundle(self.metadata)
         after_build = self.assert_closed_draws(panel)
-        self.assertEqual(before_build.panels, after_build.panels[:2])
-        self.assertGreater(len(after_build.panels), len(before_build.panels))
+        self.assertEqual([panel_id.rsplit(".", 1)[-1] for panel_id, _ in after_build.panels],
+                         ["garments", "advanced"])
+        self.assertEqual([title for _, title, _ in after_build.headers], ["Garments (1)", "Options"])
+        self.assertTrue(all(closed for _, closed in after_build.panels))
+
+    def test_status_is_drawn_once_and_says_built(self):
+        self.hair(built=True)
+        trace = self.draw(self.panels["hair_contact_culler"][0])
+        labels = [entry[1] for calls in trace.calls.values() for entry in calls if entry[0] == "label"]
+        labels += [entry[1] for entry in trace.root_calls if entry[0] == "label"]
+        self.assertEqual(labels.count("Trim built"), 1)
+        self.assertNotIn("Trim ready", labels)
+        self.assertEqual(trace.extras.get("menu:HAIR_MT_more", []).count(("label", "Trim built", "CHECKMARK")), 0)
+
+    def test_hair_problem_is_one_error_line_above_a_disabled_build(self):
+        addon = self.modules["hair_contact_culler"]
+        source = make_hair("Sidebar Hair")
+        source.data.set_types(type="CATMULL_ROM")
+        select_objects(make_garment("Sidebar Garment"), source)
+        trace = self.draw(self.panels["hair_contact_culler"][0])
+        self.assertEqual(trace.panels, [])
+        problem = "Hair must use Poly curves (Edit Mode › Curves › Set Curve Type › Poly)"
+        errors = [e for e in trace.root_calls if e[0] == "label" and e[2] == "ERROR"]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(addon.input_problem(source, [bpy.data.objects["Sidebar Garment"]]), problem)
+        build = [c for c in trace.controls if c["identifier"] == "helix.hair_cull_build"]
+        self.assertFalse(build[0]["available"])
+
+    def test_hair_header_menu_holds_check_and_remove(self):
+        self.hair(built=True)
+        trace = self.draw(self.panels["hair_contact_culler"][0])
+        menu = {c["identifier"] for c in trace.controls if c["section"] == "menu:HAIR_MT_more"}
+        self.assertEqual(menu, {"helix.hair_cull_validate", "helix.hair_cull_remove"})
+        self.assertFalse(any(c["identifier"] in menu for c in trace.controls if c["section"] is None))
 
     def test_hair_preview_and_missing_garment_branches_tolerate_closed_bodies(self):
         self.hair(built=True)

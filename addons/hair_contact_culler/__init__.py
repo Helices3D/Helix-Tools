@@ -11,9 +11,9 @@ from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatPrope
 from array import array
 import hashlib, json, math, time, uuid
 from . import _nodes
-from ._updates.ui import section, setup_layout, wrapped_label
+from ._updates.ui import primary, section, setup_layout, tool_header, wrapped_label
 from .contacts import MeshContacts
-from ._updates import create_updater, sidebar as _sidebar
+from ._updates import create_updater, scene_cache, sidebar as _sidebar
 
 _PACKAGE = __package__.rsplit(".", 1)[-1]
 
@@ -48,6 +48,59 @@ def resolve_source(context):
     return selected[0] if len(selected)==1 else None
 
 
+def _ints(attr):
+    values=array('i',[0])*len(attr.data); attr.data.foreach_get('value',values); return values
+
+
+def _curve_problem(obj):
+    """First rule the hair data itself breaks, as a user-facing sentence."""
+    data=obj.data
+    if obj.type!='CURVES': return 'Hair must be a native hair Curves object'
+    types=data.attributes.get('curve_type')
+    if not types or types.domain!='CURVE' or types.data_type!='INT8' or _ints(types).count(1)!=len(types.data):
+        return 'Hair must use Poly curves (Edit Mode › Curves › Set Curve Type › Poly)'
+    radius=data.attributes.get('radius')
+    if not radius or radius.domain!='POINT' or radius.data_type!='FLOAT': return 'Hair needs a radius attribute'
+    mi=data.attributes.get('material_index')
+    if len(data.materials)>1 or (mi and any(_ints(mi))): return 'Hair must use one material'
+    cyclic=data.attributes.get('cyclic')
+    if cyclic and any(_ints(cyclic)): return 'Hair strands must not be cyclic'
+    if not len(data.curves): return 'Hair has no strands'
+    lengths=array('i',[0])*len(data.curves); data.curves.foreach_get('points_length',lengths)
+    if min(lengths)<2: return 'Each hair strand needs at least two points'
+    return None
+
+
+def _source_problem(source,garments,scene):
+    if not source or source.type!='CURVES': return 'Select one native hair object and its mesh garments.'
+    problem=_curve_problem(source)
+    if problem: return problem
+    try: uniform_scale(source.matrix_world)
+    except InputError as e: return str(e)
+    if source.library or source.data.library: return 'Use an editable local copy of the hair.'
+    if sum(o.data==source.data for o in bpy.data.objects if o.type=='CURVES')!=1: return 'Hair data is shared with another object'
+    scenes=[sc for sc in bpy.data.scenes if source.name in sc.objects]
+    if len(scenes)!=1 or len(scenes[0].view_layers)!=1: return 'Hair must be in one scene with one view layer'
+    surface=source.data.surface
+    if surface and surface.type!='MESH': return 'The hair attachment surface must be a mesh'
+    if not garments: return 'Also select at least one clothing or armor mesh.'
+    if len(garments)>MAX_ITEMS: return 'Use at most 31 garments in one setup.'
+    if any(o is None or o.type!='MESH' for o in garments):
+        return 'Select only one hair object and mesh garments; deselect rigs, cameras and other objects.'
+    if len(set(garments))!=len(garments): return 'Each garment can be listed only once.'
+    if any(o.name not in scenes[0].objects for o in garments): return 'Garments must be in the same scene as the hair.'
+    return None
+
+
+def input_problem(source,garments,scene=None):
+    """First failing input rule as a sentence, or None when Build may run."""
+    garments=list(garments)
+    scene=scene or bpy.context.scene
+    names='|'.join(o.name if o else '' for o in garments)
+    key=f'hair_contact_culler.input_problem:{source.name if source else ""}:{names}'
+    return scene_cache.get(scene,key,lambda:_source_problem(source,garments,scene))
+
+
 def build_readiness(context):
     if context.mode!='OBJECT': return False,'Switch to Object Mode to build the hair trim.'
     source=resolve_source(context)
@@ -57,19 +110,15 @@ def build_readiness(context):
     if meta:
         items=meta.helix_hair_cull.items
         if not items: return False,'Add at least one garment before rebuilding.'
-        if len(items)>MAX_ITEMS: return False,'Use at most 31 garments in one setup.'
         if any(not i.obj or i.obj.type!='MESH' or i.obj.name not in context.scene.objects for i in items):
             return False,'Replace missing or non-mesh garments before rebuilding.'
-        return True,'Rebuild uses the garment list below.'
+        problem=input_problem(source,[i.obj for i in items],context.scene)
+        return (False,problem) if problem else (True,'Rebuild uses the garment list below.')
     if source not in context.selected_objects:
         return False,'Select the hair and the garments you want it to stop at.'
     others=[o for o in context.selected_objects if o!=source]
-    if not others: return False,'Also select at least one clothing or armor mesh.'
-    if any(o.type!='MESH' for o in others):
-        return False,'Select only one hair object and mesh garments; deselect rigs, cameras and other objects.'
-    if len(others)>MAX_ITEMS: return False,'Use at most 31 garments in one setup.'
-    if source.library or source.data.library:
-        return False,'Use an editable local copy of the hair.'
+    problem=input_problem(source,others,context.scene)
+    if problem: return False,problem
     return True,f'Ready: {source.name} and {len(others)} garment'+('s.' if len(others)!=1 else '.')
 
 
@@ -111,7 +160,7 @@ def fingerprint(meta):
     s=meta.helix_hair_cull; src=s.source
     if not src or src.type!='CURVES': raise InputError('Hair source is missing or changed type')
     scenes=[scene for scene in bpy.data.scenes if src.name in scene.objects]
-    if len(scenes)!=1 or len(scenes[0].view_layers)!=1: raise InputError('Use one scene with one view layer for each setup')
+    if len(scenes)!=1 or len(scenes[0].view_layers)!=1: raise InputError('Hair must be in one scene with one view layer')
     if s.compiled_source and (src!=s.compiled_source or src.data!=s.compiled_data or src.data.surface!=s.compiled_surface or len(s.items)!=len(s.compiled_items) or any(a.obj!=b.obj for a,b in zip(s.items,s.compiled_items))):
         raise InputError('Source or scoped item pointers changed')
     if s.compiled_source and (src.data.materials[0] if len(src.data.materials) else None)!=s.compiled_material:
@@ -134,26 +183,18 @@ def uniform_scale(matrix):
     axes=[matrix.to_3x3().col[i] for i in range(3)]; lengths=[a.length for a in axes]
     scale=sum(lengths)/3
     if scale<1e-10 or max(lengths)-min(lengths)>scale*1e-5 or any(abs(axes[i].dot(axes[j]))>scale*scale*1e-5 for i in range(3) for j in range(i)):
-        raise InputError('Hair world transform must have uniform scale and no shear; use a prepared copy')
+        raise InputError("Apply the hair object's scale first")
     return scale
 
 
 def read_curves(obj):
     data=obj.data
-    if obj.type!='CURVES': raise InputError('Use native hair CURVES, with sampled POLY strands')
-    mi=data.attributes.get('material_index')
-    if len(data.materials)>1 or (mi and any(d.value!=0 for d in mi.data)):
-        raise InputError('Version 0.2 supports one material per hair object; split a prepared copy by material')
-    types=data.attributes.get('curve_type'); cyclic=data.attributes.get('cyclic'); radius=data.attributes.get('radius')
-    # Native hair default is Catmull Rom when no curve_type attribute exists.
-    if not types or types.domain!='CURVE' or types.data_type!='INT8' or any(d.value!=1 for d in types.data):
-        raise InputError('Only sampled POLY strands are supported; unsampled curved splines are refused')
-    if cyclic and any(d.value for d in cyclic.data): raise InputError('Cyclic strands are unsupported')
-    if not radius or radius.domain!='POINT' or radius.data_type!='FLOAT': raise InputError('Hair needs an explicit finite POINT radius attribute')
+    problem=_curve_problem(obj)
+    if problem: raise InputError(problem)
+    radius=data.attributes.get('radius')
     curves=[(c.first_point_index,c.points_length) for c in data.curves]
-    if not curves or any(n<2 for _,n in curves): raise InputError('Each strand needs at least two samples')
     pos=[p.vector.copy() for p in data.attributes['position'].data]; rad=[d.value for d in radius.data]
-    if any(not math.isfinite(x) for p in pos for x in p) or any(not math.isfinite(r) or r<0 for r in rad): raise InputError('Positions and nonnegative radii must be finite')
+    if any(not math.isfinite(x) for p in pos for x in p) or any(not math.isfinite(r) or r<0 for r in rad): raise InputError('Hair positions and radii must be finite and not negative')
     scale=uniform_scale(obj.matrix_world)
     return curves,[obj.matrix_world@p for p in pos],[r*scale for r in rad]
 
@@ -251,11 +292,11 @@ def sync(meta,deep=False):
 
 
 def create_bundle(source,items,scene=None):
-    if not source: raise InputError('Select native POLY hair last so it is active')
-    if find_bundle(source): raise InputError('Source already has a setup')
-    if source.type!='CURVES' or source.library or source.data.library or sum(o.data==source.data for o in bpy.data.objects if o.type=='CURVES')!=1: raise InputError('Use one editable native CURVES object with single-user data')
+    if not source: raise InputError('Select one native hair object and its mesh garments.')
+    if find_bundle(source): raise InputError('Hair already has a setup')
     items=list(dict.fromkeys(items))
-    if not items or len(items)>MAX_ITEMS or any(o.type!='MESH' for o in items): raise InputError('Select 1 to 31 explicit mesh garments')
+    problem=_source_problem(source,items,scene or bpy.context.scene)
+    if problem: raise InputError(problem)
     meta=bpy.data.objects.new('Hair Culling Settings',None); (scene or bpy.context.scene).collection.objects.link(meta)
     meta.hide_viewport=True; meta.hide_render=True
     s=meta.helix_hair_cull; s.is_bundle=True; s.source=source; s.prefix='hcx_'+uuid.uuid4().hex[:10]+'_'
@@ -274,12 +315,12 @@ def compile_bundle(meta):
     saved_items=[i.obj for i in s.compiled_items]
     _busy=True
     try:
-        if not src or src.library or src.data.library or sum(o.data==src.data for o in bpy.data.objects if o.type=='CURVES')!=1: raise InputError('Source must be editable and have single-user data')
-        if not 1<=len(s.items)<=MAX_ITEMS or len({i.obj for i in s.items})!=len(s.items): raise InputError('Scope needs 1 to 31 distinct meshes')
+        problem=_source_problem(src,[i.obj for i in s.items],bpy.context.scene)
+        if problem: raise InputError(problem)
         raw_offsets,_,_=read_curves(src)
         np=len(src.data.points); nc=len(raw_offsets)
         if len([scene for scene in bpy.data.scenes if src.name in scene.objects])!=1 or len(bpy.context.scene.view_layers)!=1:
-            raise InputError('Version 0.2 supports a source in one scene with one view layer')
+            raise InputError('Hair must be in one scene with one view layer')
         if old: old_flags=(old.show_viewport,old.show_render); old.show_viewport=False; old.show_render=False
         # Stable IDs are seeded before prefix evaluation and rolled back on failure.
         sid=[0]*np
@@ -303,7 +344,7 @@ def compile_bundle(meta):
         cuts=[]; per_item=[]
         for i,item in enumerate(s.items):
             obj=item.obj
-            if not obj or obj.type!='MESH' or obj.name not in bpy.context.scene.objects: raise InputError('Scoped item must be a mesh in this scene')
+            if not obj or obj.type!='MESH' or obj.name not in bpy.context.scene.objects: raise InputError('Garments must be meshes in the hair\'s scene')
             eo=obj.evaluated_get(dg); mesh=eo.to_mesh()
             try:
                 mesh.calc_loop_triangles(); triangles=[tuple(eo.matrix_world@mesh.vertices[j].co for j in t.vertices) for t in mesh.loop_triangles]
@@ -451,6 +492,9 @@ class HC_OT_build(bpy.types.Operator):
         return ready
     def execute(self,context):
         source=resolve_source(context); meta=find_bundle(source); fresh=False
+        garments=[i.obj for i in meta.helix_hair_cull.items] if meta else [o for o in context.selected_objects if o!=source]
+        problem=input_problem(source,garments,context.scene) if source else 'Select one native hair object and its mesh garments.'
+        if problem: self.report({'ERROR'},problem); return {'CANCELLED'}
         try:
             if not meta:
                 meta=create_bundle(source,[o for o in context.selected_objects if o!=source]); fresh=True
@@ -463,6 +507,9 @@ class HC_OT_build(bpy.types.Operator):
 class HC_OT_remove(bpy.types.Operator):
     bl_idname='helix.hair_cull_remove'; bl_label='Remove Setup'; bl_options={'REGISTER','UNDO'}
     bl_description='Restore the original groom and remove only this add-on\'s modifier, trim attributes and settings'
+    def invoke(self,context,event):
+        return context.window_manager.invoke_confirm(self,event,title='Remove Hair Trim Setup?',confirm_text='Remove',
+                                                     message='Restores the original groom and removes this add-on\'s modifier, trim attributes and settings.')
     def execute(self,context):
         meta=find_bundle(resolve_source(context))
         if not meta: return {'CANCELLED'}
@@ -470,7 +517,7 @@ class HC_OT_remove(bpy.types.Operator):
 
 
 class HC_OT_validate(bpy.types.Operator):
-    bl_idname='helix.hair_cull_validate'; bl_label='Check Saved Inputs'
+    bl_idname='helix.hair_cull_validate'; bl_label='Check Saved Inputs'; bl_options={'REGISTER','UNDO'}
     bl_description='Check whether stored source data and setup still match. Does not recompute collisions; rebuild after a pose or fit change'
     def execute(self,context):
         meta=find_bundle(resolve_source(context))
@@ -520,7 +567,7 @@ class HC_OT_help(bpy.types.Operator):
             ('4. Adjust','If the wrong end remains, change Strand root to First point or Last point and rebuild.'),
             ('5. Update clothing','Add Selected Garments or remove a row, then rebuild. Rebuild uses the list, not your current selection.'),
             ('6. Preview and render','Full, Low and Hide affect the viewport. Rendering uses all trimmed strands. Garment switches control where each garment trims.'),
-            ('7. Refit or restore','Rebuild after changing the pose or clothing fit. Maintenance > Remove Setup restores the original groom.')]:
+            ('7. Refit or restore','Rebuild after changing the pose or clothing fit. Remove Setup in the more menu restores the original groom.')]:
             col=layout.box().column()
             col.label(text=title)
             wrapped_label(col,text,context,width=54)
@@ -546,74 +593,63 @@ class HC_PT_panel(HelixPanel,bpy.types.Panel):
     def poll(cls, context):
         return _sidebar.visible("hair_contact_culler", context)
 
+    def draw_header_preset(self,context):
+        tool_header(self.layout,docs="addons/hair_contact_culler/WORKFLOW.md",menu="HAIR_MT_more")
+
     def draw(self,context):
         layout=setup_layout(self.layout)
         source=resolve_source(context); meta=find_bundle(source)
         ready,message=build_readiness(context)
-        build=section(layout,'Hair Trim',icon='MOD_MASK',package=_PACKAGE, section_id='build_trim')
-        if build is not None:
-            if source: build.label(text=source.name,icon='CURVES')
-            row=build.row(); row.scale_y=1.25; row.enabled=ready
-            row.operator(HC_OT_build.bl_idname,
-                         text='Rebuild Hair Trim' if meta else 'Build Hair Trim',
-                         icon='FILE_REFRESH' if meta else 'MOD_MASK')
-            if not ready:
-                wrapped_label(build,message,context,icon='ERROR' if meta else 'INFO')
-            elif meta:
-                s=meta.helix_hair_cull
-                if s.valid: build.label(text='Trim ready',icon='CHECKMARK')
-                else: wrapped_label(build,s.status,context,icon='ERROR')
         if not meta:
-            setup=section(layout,'Garments',icon='MESH_DATA',package=_PACKAGE, section_id='garments')
-            if setup is not None:
-                garments=[obj for obj in context.selected_objects if obj!=source]
-                for obj in garments:
-                    setup.label(text=obj.name,icon='MESH_DATA' if obj.type=='MESH' else 'ERROR')
-                if not garments: setup.label(text='No garments selected',icon='INFO')
-            layout.operator(HC_OT_help.bl_idname,icon='HELP')
+            others=[o for o in context.selected_objects if o!=source] if source else []
+            if source and others:
+                layout.label(text=f"Hair: {source.name} · {len(others)} garment{'s' if len(others)!=1 else ''} selected",icon='CURVES')
+                if not ready: wrapped_label(layout,message,context,icon='ERROR')
+            else:
+                wrapped_label(layout,message,context,icon='INFO')
+            primary(layout,HC_OT_build.bl_idname,text='Build Hair Trim',icon='MOD_MASK',enabled=ready)
             return
         s=meta.helix_hair_cull
-        setup=section(layout,'Garments',icon='MESH_DATA',package=_PACKAGE, section_id='garments')
+        row=layout.row()
+        row.label(text=f"Hair: {source.name}",icon='CURVES')
+        if s.valid: row.label(text='Trim built',icon='CHECKMARK')
+        else: wrapped_label(layout,s.status,context,icon='ERROR')
+        if not ready: wrapped_label(layout,message,context,icon='ERROR')
+        primary(layout,HC_OT_build.bl_idname,text='Rebuild Hair Trim',icon='FILE_REFRESH',enabled=ready)
+        view=layout.column(); view.enabled=s.valid and not s.preview_original
+        view.prop(s,'mode',text='Viewport',expand=True)
+        if s.mode=='LOW': view.prop(s,'low_percent',text='Strands (%)')
+        original=layout.row(); original.enabled=s.valid
+        original.prop(s,'preview_original',toggle=True)
+
+        setup=section(layout,f'Garments ({len(s.items)})',icon='MESH_DATA',package=_PACKAGE,section_id='garments',default_closed=True)
         if setup is not None:
             for i,item in enumerate(s.items):
-                garment=setup.box(); row=garment.row(align=True)
-                row.label(text=item.obj.name if item.obj else 'Missing garment',icon='MESH_DATA' if item.obj else 'ERROR')
-                row.operator(HC_OT_remove_item.bl_idname,text='',icon='X').index=i
-                row=garment.row(align=True); row.use_property_split=False
-                row.prop(item,'viewport',text='Viewport',toggle=True)
-                row.prop(item,'render',text='Render',toggle=True)
+                row=setup.row(align=True)
                 if item.obj:
-                    hidden=[]
-                    if not item.obj.visible_get(view_layer=context.view_layer): hidden.append('viewport')
-                    if not _render_visible(item.obj,context.scene,context.view_layer): hidden.append('render')
-                    if hidden: wrapped_label(garment,'No trim in '+ ' / '.join(hidden),context,icon='HIDE_ON')
-            if not s.items: setup.label(text='No garments in setup',icon='ERROR')
+                    hidden=not item.obj.visible_get(view_layer=context.view_layer) or item.obj.hide_render
+                    row.label(text=item.obj.name,icon='HIDE_ON' if hidden else 'MESH_DATA')
+                else: row.label(text='Missing garment',icon='ERROR')
+                row.prop(item,'viewport',text='',icon='RESTRICT_VIEW_OFF')
+                row.prop(item,'render',text='',icon='RESTRICT_RENDER_OFF')
+                row.operator(HC_OT_remove_item.bl_idname,text='',icon='X').index=i
             setup.operator(HC_OT_add_items.bl_idname,icon='ADD')
-            setup.prop(s,'root_mode',text='Strand Root')
 
-        preview=section(layout,'Viewport Preview',icon='HIDE_OFF',package=_PACKAGE, section_id='preview')
-        if preview is not None:
-            row=preview.row(); row.enabled=s.valid; row.use_property_split=False
-            row.prop(s,'preview_original',toggle=True)
-            if not s.valid: preview.label(text='Original shown until rebuild',icon='INFO')
-            detail=preview.column(); detail.enabled=s.valid and not s.preview_original
-            detail.label(text='Viewport Detail')
-            modes=detail.row(align=True); modes.use_property_split=False
-            modes.prop(s,'mode',expand=True)
-            if s.mode=='LOW': detail.prop(s,'low_percent',text='Strands (%)')
+        options=section(layout,'Options',icon='PREFERENCES',package=_PACKAGE,section_id='advanced',default_closed=True)
+        if options is not None:
+            options.prop(s,'root_mode',text='Strand Root')
+            options.prop(s,'allowance',text='Extra Clearance')
+            if s.root_summary: wrapped_label(options,f'Last root detection: {s.root_summary}',context,icon='CURVES')
 
-        advanced=section(layout,'Advanced',icon='PREFERENCES',package=_PACKAGE, section_id='advanced',default_closed=True)
-        if advanced is not None:
-            advanced.prop(s,'allowance',text='Extra Clearance')
-            if s.root_summary:
-                advanced.label(text='Last Root Detection',icon='CURVES')
-                wrapped_label(advanced,s.root_summary,context)
-        maintenance=section(layout,'Maintenance',icon='TOOL_SETTINGS',package=_PACKAGE, section_id='maintenance',default_closed=True)
-        if maintenance is not None:
-            wrapped_label(maintenance,s.status,context,icon='CHECKMARK' if s.valid else 'ERROR')
-            maintenance.operator(HC_OT_validate.bl_idname,icon='CHECKMARK')
-            maintenance.operator(HC_OT_remove.bl_idname,icon='LOOP_BACK')
-        layout.operator(HC_OT_help.bl_idname,icon='HELP')
+
+class HAIR_MT_more(bpy.types.Menu):
+    """Rare and maintenance actions, opened from the Hair Contact Culler header."""
+    bl_idname='HAIR_MT_more'; bl_label='More'
+
+    def draw(self,context):
+        layout=self.layout
+        layout.operator(HC_OT_validate.bl_idname,icon='CHECKMARK')
+        layout.operator(HC_OT_remove.bl_idname,icon='LOOP_BACK')
 
 
 @persistent
@@ -647,7 +683,7 @@ def _render_pre(scene):
         if meta.helix_hair_cull.source and meta.helix_hair_cull.source.name in scene.objects: sync(meta,deep=True)
 
 
-CLASSES=(HC_Item,HC_Settings,HC_OT_build,HC_OT_remove,HC_OT_validate,HC_OT_add_items,HC_OT_remove_item,HC_OT_help,HC_PT_panel)
+CLASSES=(HC_Item,HC_Settings,HC_OT_build,HC_OT_remove,HC_OT_validate,HC_OT_add_items,HC_OT_remove_item,HC_OT_help,HC_PT_panel,HAIR_MT_more)
 HANDLERS=((bpy.app.handlers.depsgraph_update_post,_depsgraph),(bpy.app.handlers.load_post,_restore),(bpy.app.handlers.undo_post,_restore),(bpy.app.handlers.redo_post,_restore),(bpy.app.handlers.render_pre,_render_pre))
 
 
@@ -660,6 +696,7 @@ def register():
             namespace,name=cls.bl_idname.split('.')
             existing=bpy.types.Operator.bl_rna_get_subclass_py(namespace.upper()+'_OT_'+name)
         elif issubclass(cls,bpy.types.Panel): existing=bpy.types.Panel.bl_rna_get_subclass_py(cls.bl_idname)
+        elif issubclass(cls,bpy.types.Menu): existing=bpy.types.Menu.bl_rna_get_subclass_py(cls.bl_idname)
         else: existing=bpy.types.PropertyGroup.bl_rna_get_subclass_py(cls.__name__)
         if existing: raise RuntimeError('Hair culling class or operator ID already registered: '+cls.__name__)
     done=[]

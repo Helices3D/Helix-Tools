@@ -1,7 +1,7 @@
 # Hair Contact Culler provenance
 
 - Package: `hair_contact_culler`
-- Version: `0.2.1`
+- Version: `0.5.0`
 - Prepared: September 30, 2026
 - Maintainer: Helices3D
 - License: GPL-3.0-or-later
