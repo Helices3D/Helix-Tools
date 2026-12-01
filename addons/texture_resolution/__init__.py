@@ -20,7 +20,7 @@ from ._core import (
     SCENE_PROPERTY, eligible_image, estimate_image_memory, iter_setup,
     memory_estimates, refresh_statistics, setup_scene, statistics_snapshot, switch_scene,
 )
-from ._updates.ui import section, setup_layout
+from ._updates.ui import primary, section, setup_layout, status, tool_header
 from ._updates import create_updater, sidebar as _sidebar
 
 _PACKAGE = __package__.rsplit(".", 1)[-1]
@@ -32,6 +32,7 @@ _REGISTERED_CLASSES = []
 _OWNED_SCENE_PROPERTY = None
 _RUNNING_SCENES = set()
 _ACTIVE_OPERATORS = []
+_PROGRESS: dict[int, tuple[int, int, str]] = {}
 
 
 class HELIX_TEXTURES_PG_Record(PropertyGroup):
@@ -77,6 +78,25 @@ def _available(context):
         window.screen and window.screen.is_animation_playing
         for window in context.window_manager.windows
     )
+
+
+def progress_text(scene):
+    """Status text for a running setup, or None when this scene is idle."""
+    progress = _PROGRESS.get(scene.as_pointer())
+    if progress is None:
+        return None
+    done, total, name = progress
+    return f"Preparing {done} of {total}: {name} (Esc to stop)"
+
+
+def memory_line(snapshot):
+    """One summary line: texture count and estimated VRAM before and after."""
+    if not snapshot.get("available"):
+        return "Statistics not available"
+    gib = 2 ** 30
+    count = snapshot["count"]
+    return (f"{count:,} texture{'' if count == 1 else 's'} · est. VRAM "
+            f"{snapshot['original_vram'] / gib:.1f} GB → {snapshot['half_vram'] / gib:.1f} GB")
 
 
 def _tag_redraw(context):
@@ -163,6 +183,7 @@ class HELIX_TEXTURES_OT_setup(Operator):
                 pass
             self._iterator = None
         _RUNNING_SCENES.discard(getattr(self, "_scene_pointer", 0))
+        _PROGRESS.pop(getattr(self, "_scene_pointer", 0), None)
         if self in _ACTIVE_OPERATORS:
             _ACTIVE_OPERATORS.remove(self)
         if getattr(self, "_wm", None) is not None:
@@ -183,6 +204,7 @@ class HELIX_TEXTURES_OT_setup(Operator):
             return {"RUNNING_MODAL"}
         try:
             done, total, label = next(self._iterator)
+            _PROGRESS[self._scene_pointer] = (done, total, label)
             self._wm.progress_update(100 * done / max(1, total))
             _tag_redraw(context)
         except StopIteration as finished:
@@ -268,7 +290,8 @@ class HELIX_TEXTURES_OT_refresh_statistics(Operator):
     bl_label = "Refresh Statistics"
     bl_description = (
         "Refresh the resolution status and memory estimates after manual texture changes. "
-        "Setup and resolution buttons refresh automatically; viewport redraws do not scan the scene"
+        "Setup and resolution buttons refresh automatically; viewport redraws do not scan the scene. "
+        "Estimates are a snapshot, not measured usage, and original buffers may remain in RAM"
     )
     bl_options = {"INTERNAL"}
 
@@ -295,14 +318,6 @@ def _record_dimensions(item):
     return f"{original} → {half}"
 
 
-def _bytes_label(size):
-    size = max(0, size)
-    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
-        if size < 1024 or unit == "TiB":
-            return f"{size:,.1f} {unit}" if unit != "B" else f"{size:,} B"
-        size /= 1024
-
-
 class HELIX_TEXTURES_UL_Images(UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
         original, alternative = item.original, item.alternative
@@ -323,6 +338,17 @@ class HELIX_TEXTURES_UL_Images(UIList):
         return flags, []
 
 
+class HELIX_TEXTURES_MT_more(bpy.types.Menu):
+    """Maintenance actions, opened from the Texture Resolution header."""
+    bl_idname = "HELIX_TEXTURES_MT_more"
+    bl_label = "More"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.operator(HELIX_TEXTURES_OT_refresh_statistics.bl_idname, icon="FILE_REFRESH")
+        layout.operator(HELIX_TEXTURES_OT_details.bl_idname, icon="TEXT")
+
+
 class HELIX_TEXTURES_PT_main(Panel):
     bl_idname = "HELIX_TEXTURES_PT_main"
     bl_label = "Texture Resolution"
@@ -338,6 +364,9 @@ class HELIX_TEXTURES_PT_main(Panel):
     def poll(cls, context):
         return _sidebar.visible("texture_resolution", context)
 
+    def draw_header_preset(self, context):
+        tool_header(self.layout, docs="docs/usage.md#texture-resolution", menu="HELIX_TEXTURES_MT_more")
+
     def draw(self, context):
         layout = setup_layout(self.layout)
         settings = _settings(context.scene)
@@ -345,28 +374,24 @@ class HELIX_TEXTURES_PT_main(Panel):
         stats = statistics_snapshot(context.scene)
         mode = stats["current_mode"]
 
-        resolution = section(layout, "Resolution", icon="IMAGE_DATA", package=_PACKAGE, section_id="resolution")
-        if resolution is not None:
-            controls = resolution.column()
-            controls.enabled = not busy
-            controls.prop(settings, "threshold", text="Min Size (px)")
-            action = controls.column()
-            action.scale_y = 1.25
-            action.operator("helix_textures.setup", icon="FILE_REFRESH")
-            if settings.records:
-                row = controls.row(align=True)
-                row.operator("helix_textures.switch_resolution", text="Original", depress=mode == "ORIGINAL").mode = "ORIGINAL"
-                row.operator("helix_textures.switch_resolution", text="Half Resolution", depress=mode == "HALF").mode = "HALF"
-                if mode == "MIXED":
-                    resolution.label(text="Mixed resolutions in use", icon="INFO")
-            if busy:
-                resolution.label(text="Preparing textures… Esc to stop", icon="TIME")
-            elif settings.last_report:
-                row = resolution.row(align=True)
-                row.label(text=settings.last_report.split(";")[0], icon="INFO")
-                row.operator("helix_textures.details", text="", icon="TEXT")
+        controls = layout.column()
+        controls.enabled = not busy
+        controls.prop(settings, "threshold", text="Textures ≥")
+        primary(controls, "helix_textures.setup", icon="FILE_REFRESH")
+        if settings.records:
+            row = controls.row(align=True)
+            row.operator("helix_textures.switch_resolution", text="Original", depress=mode == "ORIGINAL").mode = "ORIGINAL"
+            row.operator("helix_textures.switch_resolution", text="Half Resolution", depress=mode == "HALF").mode = "HALF"
 
-        options = section(layout, "Settings", icon="SETTINGS", package=_PACKAGE, section_id="settings", default_closed=True)
+        progress = progress_text(context.scene) if busy else None
+        if progress:
+            status(layout, progress, icon="TIME")
+        elif settings.last_report:
+            status(layout, settings.last_report.replace(";", " ·"), icon="INFO", details="helix_textures.details")
+        if not bpy.data.filepath and not settings.output_directory:
+            layout.label(text="Unsaved file: copies will go to Blender's user folder", icon="INFO")
+
+        options = section(layout, "Options", icon="SETTINGS", package=_PACKAGE, section_id="settings", default_closed=True)
         if options is not None:
             options.enabled = not busy
             options.prop(settings, "output_directory", text="Output Folder")
@@ -374,57 +399,22 @@ class HELIX_TEXTURES_PT_main(Panel):
             row.use_property_split = False
             row.prop(settings, "include_shared")
 
-        images = section(layout, "Sizes & Images", icon="TEXTURE", package=_PACKAGE, section_id="images", default_closed=True)
+        count = stats["count"] if stats["available"] else len(settings.records)
+        images = section(layout, f"Textures ({count})", icon="TEXTURE", package=_PACKAGE,
+                         section_id="images", default_closed=True)
         if images is not None:
-            images.label(text=f"{len(settings.records):,} tracked textures")
+            images.label(text=memory_line(stats))
             if settings.records:
                 images.template_list("HELIX_TEXTURES_UL_Images", "", settings, "records", settings,
                                      "active_index", rows=3, maxrows=6)
                 index = min(settings.active_index, len(settings.records) - 1)
-                item = settings.records[index]
-                images.label(text=_record_dimensions(item))
-
-        memory = section(layout, "Estimated Memory", icon="MEMORY", package=_PACKAGE, section_id="memory", default_closed=True)
-        if memory is not None:
-            memory.operator("helix_textures.refresh_statistics", icon="FILE_REFRESH")
-            def memory_row(label, original, half):
-                row = memory.row()
-                split = row.split(factor=0.24)
-                split.column().label(text=label)
-                values = split.split(factor=0.5)
-                values.column().label(text=original)
-                values.column().label(text=half)
-
-            if stats["available"]:
-                memory_row("", "Original", "Half")
-                memory_row("RAM", _bytes_label(stats["original_ram"]), _bytes_label(stats["half_ram"]))
-                memory_row("VRAM", _bytes_label(stats["original_vram"]), _bytes_label(stats["half_vram"]))
-                memory.label(text=f"Current RAM: {_bytes_label(stats['current_ram'])}")
-                memory.label(text=f"Current VRAM: {_bytes_label(stats['current_vram'])}")
-                original = stats["original_vram"]
-                if original:
-                    saved = max(0, original - stats["half_vram"])
-                    memory.label(text=f"Potential VRAM reduction: {saved / original:.0%}")
-            else:
-                memory.label(text="Refresh to read scene usage", icon="INFO")
-            memory.label(text="Snapshot, not measured usage", icon="INFO")
-            memory.label(text="Original buffers may remain in RAM")
-
-        about = section(layout, "About", icon="INFO", package=_PACKAGE, section_id="about", default_closed=True)
-        if about is not None:
-            about.label(text="Both dimensions are halved")
-            about.label(text="Original files stay unchanged")
-            about.label(text="Run again for new or edited textures")
-            about.label(text="Save blend to keep tracked pairs")
-            about.label(text="Copy alternatives with project")
-            about.label(text="Still images; no UDIMs/sequences")
-            about.label(text="Estimates exclude other resources")
+                images.label(text=_record_dimensions(settings.records[index]))
 
 
 CLASSES = (
     HELIX_TEXTURES_PG_Record, HELIX_TEXTURES_PG_Settings, HELIX_TEXTURES_OT_setup,
     HELIX_TEXTURES_OT_switch_resolution, HELIX_TEXTURES_OT_details,
-    HELIX_TEXTURES_OT_refresh_statistics, HELIX_TEXTURES_UL_Images, HELIX_TEXTURES_PT_main,
+    HELIX_TEXTURES_OT_refresh_statistics, HELIX_TEXTURES_UL_Images, HELIX_TEXTURES_MT_more, HELIX_TEXTURES_PT_main,
 )
 
 

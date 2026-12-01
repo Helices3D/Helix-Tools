@@ -437,6 +437,10 @@ class SidebarDrawTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before, f"Drawing {panel.__name__} changed scene data")
         return trace
 
+    def main_labels(self, package):
+        trace = self.draw(self.panels[package][0])
+        return [entry[1] for entry in trace.root_calls if entry[0] == "label"]
+
     def assert_closed_draws(self, panel):
         opened = self.draw(panel)
         self.assertTrue(opened.panels, panel.__name__)
@@ -532,6 +536,33 @@ class SidebarDrawTests(unittest.TestCase):
                             self.draw(panel)
                             self.draw(panel, mode="closed")
                             self.draw(panel, mode="defaults")
+
+    def test_unsaved_file_warning(self):
+        self.assertEqual(bpy.data.filepath, "")
+        warning = "Unsaved file: copies will go to Blender's user folder"
+        self.assertIn(warning, self.main_labels("texture_resolution"))
+        self.scene.helix_texture_resolution.output_directory = tempfile.gettempdir()
+        self.assertNotIn(warning, self.main_labels("texture_resolution"))
+
+    def test_report_line_keeps_skip_and_fail_counts(self):
+        self.scene.helix_texture_resolution.last_report = "Setup: 3 images; 1 skipped; 0 failed"
+        self.assertIn("Setup: 3 images · 1 skipped · 0 failed", self.main_labels("texture_resolution"))
+
+    def test_memory_is_one_line_in_the_textures_section_and_help_sections_are_gone(self):
+        self.populated_scene()
+        trace = self.draw(self.panels["texture_resolution"][0])
+        self.assertEqual([h[1] for h in trace.headers], ["Options", "Textures (1)"])
+        textures_id = trace.panels[1][0]
+        vram = [e for e in trace.calls[textures_id] if e[0] == "label" and "VRAM" in e[1]]
+        self.assertEqual(len(vram), 1)
+        self.assertFalse([t for t in self.main_labels("texture_resolution") if "VRAM" in t])
+        self.assertEqual(trace.panels[0][0], "helix_tools.texture_resolution.settings")
+        self.assertEqual(textures_id, "helix_tools.texture_resolution.images")
+
+    def test_texture_header_menu_holds_refresh_and_details(self):
+        trace = self.draw(self.panels["texture_resolution"][0])
+        menu = {c["identifier"] for c in trace.controls if c["section"] == "menu:HELIX_TEXTURES_MT_more"}
+        self.assertEqual(menu, {"helix_textures.refresh_statistics", "helix_textures.details"})
 
     def test_texture_missing_statistics_can_be_refreshed_without_setup(self):
         addon = self.modules["texture_resolution"]
