@@ -9,8 +9,10 @@ import bpy
 from bpy.app.handlers import persistent
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
-from ._ui import section, setup_layout
+from ._updates.ui import section, setup_layout
 from ._updates import create_updater, sidebar as _sidebar
+
+_PACKAGE = __package__.rsplit(".", 1)[-1]
 
 
 _UPDATER = create_updater(__package__, __file__)
@@ -287,7 +289,7 @@ class JBT_PT_panel(bpy.types.Panel):
         except (ValueError, OverflowError) as exc:
             valid, error = False, str(exc)
 
-        timing = section(layout, "External Time", icon="TIME", section_id="external_time")
+        timing = section(layout, "External Time", icon="TIME", package=_PACKAGE, section_id="external_time")
         if timing is not None:
             timing.prop(scene, "jbt_input_mode", text="Format")
             if scene.jbt_input_mode == "TIMESTAMP":
@@ -309,7 +311,7 @@ class JBT_PT_panel(bpy.types.Panel):
             action.scale_y = 1.25
             action.operator(JBT_OT_jump.bl_idname, icon="PLAY")
 
-        mapping = section(layout, "Timeline Mapping", icon="TRACKING", section_id="timeline_mapping", default_closed=True)
+        mapping = section(layout, "Timeline Mapping", icon="TRACKING", package=_PACKAGE, section_id="timeline_mapping", default_closed=True)
         if mapping is not None:
             mapping.operator(JBT_OT_align_offset.bl_idname, text="Align to Current Frame", icon="TRACKING")
             mapping.prop(scene, "jbt_use_scene_fps", text="Scene Frame Rate")
@@ -318,7 +320,7 @@ class JBT_PT_panel(bpy.types.Panel):
             mapping.label(text=f"Using {selected_fps(scene):.6g} fps", icon="TIME")
             mapping.prop(scene, "jbt_range_policy", text="Outside Range")
 
-        preview = section(layout, "Jump Preview", icon="INFO", section_id="jump_preview", default_closed=True)
+        preview = section(layout, "Jump Preview", icon="INFO", package=_PACKAGE, section_id="jump_preview", default_closed=True)
         if preview is not None:
             if valid:
                 preview.label(text=f"Target frame: {result}", icon="TIME")

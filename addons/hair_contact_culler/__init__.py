@@ -11,9 +11,11 @@ from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatPrope
 from array import array
 import hashlib, json, math, time, uuid
 from . import _nodes
-from ._ui import HelixPanel, section, setup_layout, wrapped_label
+from ._updates.ui import section, setup_layout, wrapped_label
 from .contacts import MeshContacts
 from ._updates import create_updater, sidebar as _sidebar
+
+_PACKAGE = __package__.rsplit(".", 1)[-1]
 
 _UPDATER = create_updater(__package__, __file__)
 _SIDEBAR_OWNER = object()
@@ -524,6 +526,16 @@ class HC_OT_help(bpy.types.Operator):
             wrapped_label(col,text,context,width=54)
 
 
+class HelixPanel:
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = 'Helix Tools'
+
+
+def panel_header(layout, title):
+    layout.label(text=title, icon='CURVES')
+
+
 class HC_PT_panel(HelixPanel,bpy.types.Panel):
     bl_idname='HC_PT_contact_culler'; bl_label='Hair Contact Culler'
     bl_order=50
@@ -538,7 +550,7 @@ class HC_PT_panel(HelixPanel,bpy.types.Panel):
         layout=setup_layout(self.layout)
         source=resolve_source(context); meta=find_bundle(source)
         ready,message=build_readiness(context)
-        build=section(layout,'Hair Trim',icon='MOD_MASK',section_id='build_trim')
+        build=section(layout,'Hair Trim',icon='MOD_MASK',package=_PACKAGE, section_id='build_trim')
         if build is not None:
             if source: build.label(text=source.name,icon='CURVES')
             row=build.row(); row.scale_y=1.25; row.enabled=ready
@@ -552,7 +564,7 @@ class HC_PT_panel(HelixPanel,bpy.types.Panel):
                 if s.valid: build.label(text='Trim ready',icon='CHECKMARK')
                 else: wrapped_label(build,s.status,context,icon='ERROR')
         if not meta:
-            setup=section(layout,'Garments',icon='MESH_DATA',section_id='garments')
+            setup=section(layout,'Garments',icon='MESH_DATA',package=_PACKAGE, section_id='garments')
             if setup is not None:
                 garments=[obj for obj in context.selected_objects if obj!=source]
                 for obj in garments:
@@ -561,7 +573,7 @@ class HC_PT_panel(HelixPanel,bpy.types.Panel):
             layout.operator(HC_OT_help.bl_idname,icon='HELP')
             return
         s=meta.helix_hair_cull
-        setup=section(layout,'Garments',icon='MESH_DATA',section_id='garments')
+        setup=section(layout,'Garments',icon='MESH_DATA',package=_PACKAGE, section_id='garments')
         if setup is not None:
             for i,item in enumerate(s.items):
                 garment=setup.box(); row=garment.row(align=True)
@@ -579,7 +591,7 @@ class HC_PT_panel(HelixPanel,bpy.types.Panel):
             setup.operator(HC_OT_add_items.bl_idname,icon='ADD')
             setup.prop(s,'root_mode',text='Strand Root')
 
-        preview=section(layout,'Viewport Preview',icon='HIDE_OFF',section_id='preview')
+        preview=section(layout,'Viewport Preview',icon='HIDE_OFF',package=_PACKAGE, section_id='preview')
         if preview is not None:
             row=preview.row(); row.enabled=s.valid; row.use_property_split=False
             row.prop(s,'preview_original',toggle=True)
@@ -590,13 +602,13 @@ class HC_PT_panel(HelixPanel,bpy.types.Panel):
             modes.prop(s,'mode',expand=True)
             if s.mode=='LOW': detail.prop(s,'low_percent',text='Strands (%)')
 
-        advanced=section(layout,'Advanced',icon='PREFERENCES',section_id='advanced',default_closed=True)
+        advanced=section(layout,'Advanced',icon='PREFERENCES',package=_PACKAGE, section_id='advanced',default_closed=True)
         if advanced is not None:
             advanced.prop(s,'allowance',text='Extra Clearance')
             if s.root_summary:
                 advanced.label(text='Last Root Detection',icon='CURVES')
                 wrapped_label(advanced,s.root_summary,context)
-        maintenance=section(layout,'Maintenance',icon='TOOL_SETTINGS',section_id='maintenance',default_closed=True)
+        maintenance=section(layout,'Maintenance',icon='TOOL_SETTINGS',package=_PACKAGE, section_id='maintenance',default_closed=True)
         if maintenance is not None:
             wrapped_label(maintenance,s.status,context,icon='CHECKMARK' if s.valid else 'ERROR')
             maintenance.operator(HC_OT_validate.bl_idname,icon='CHECKMARK')

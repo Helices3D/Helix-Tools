@@ -25,8 +25,10 @@ from bpy.props import (
 )
 from mathutils import Matrix
 
-from ._ui import section, setup_layout
+from ._updates.ui import section, setup_layout
 from ._updates import create_updater, sidebar as _sidebar
+
+_PACKAGE = __package__.rsplit(".", 1)[-1]
 
 
 _UPDATER = create_updater(__package__, __file__)
@@ -558,7 +560,7 @@ class SMART_EMPTY_PT_panel(bpy.types.Panel):
         layout = self.layout
         setup_layout(layout)
         settings = context.scene.helix_smart_empty_settings
-        create = section(layout, "Create Anchor", 'EMPTY_AXIS', section_id="create_anchor")
+        create = section(layout, "Create Anchor", 'EMPTY_AXIS', package=_PACKAGE, section_id="create_anchor")
         if create is not None:
             if context.mode == 'POSE' and context.active_pose_bone:
                 create.label(text=f"Bone: {context.active_pose_bone.name}", icon='BONE_DATA')
@@ -573,7 +575,7 @@ class SMART_EMPTY_PT_panel(bpy.types.Panel):
 
         options = section(
             layout, "Anchor Options", 'PREFERENCES',
-            section_id="anchor_options", default_closed=True,
+            package=_PACKAGE, section_id="anchor_options", default_closed=True,
         )
         if options is not None:
             options.prop(settings, "display_type")
@@ -583,7 +585,7 @@ class SMART_EMPTY_PT_panel(bpy.types.Panel):
             options.prop(settings, "show_in_front")
             options.prop(settings, "use_local_orientation", text="Local Axes")
 
-        manage = section(layout, "Tracked Anchors", 'OUTLINER_OB_EMPTY', section_id="tracked_anchors")
+        manage = section(layout, "Tracked Anchors", 'OUTLINER_OB_EMPTY', package=_PACKAGE, section_id="tracked_anchors")
         if manage is not None:
             rig_row = manage.row(align=True)
             rig_row.prop(settings, "rig")

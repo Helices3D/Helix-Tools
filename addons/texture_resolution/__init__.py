@@ -20,8 +20,10 @@ from ._core import (
     SCENE_PROPERTY, eligible_image, estimate_image_memory, iter_setup,
     memory_estimates, refresh_statistics, setup_scene, statistics_snapshot, switch_scene,
 )
-from ._layout import section, setup_layout
+from ._updates.ui import section, setup_layout
 from ._updates import create_updater, sidebar as _sidebar
+
+_PACKAGE = __package__.rsplit(".", 1)[-1]
 
 _UPDATER = create_updater(__package__, __file__)
 _SIDEBAR_OWNER = object()
@@ -343,7 +345,7 @@ class HELIX_TEXTURES_PT_main(Panel):
         stats = statistics_snapshot(context.scene)
         mode = stats["current_mode"]
 
-        resolution = section(layout, "Resolution", icon="IMAGE_DATA", section_id="resolution")
+        resolution = section(layout, "Resolution", icon="IMAGE_DATA", package=_PACKAGE, section_id="resolution")
         if resolution is not None:
             controls = resolution.column()
             controls.enabled = not busy
@@ -364,7 +366,7 @@ class HELIX_TEXTURES_PT_main(Panel):
                 row.label(text=settings.last_report.split(";")[0], icon="INFO")
                 row.operator("helix_textures.details", text="", icon="TEXT")
 
-        options = section(layout, "Settings", icon="SETTINGS", section_id="settings", default_closed=True)
+        options = section(layout, "Settings", icon="SETTINGS", package=_PACKAGE, section_id="settings", default_closed=True)
         if options is not None:
             options.enabled = not busy
             options.prop(settings, "output_directory", text="Output Folder")
@@ -372,7 +374,7 @@ class HELIX_TEXTURES_PT_main(Panel):
             row.use_property_split = False
             row.prop(settings, "include_shared")
 
-        images = section(layout, "Sizes & Images", icon="TEXTURE", section_id="images", default_closed=True)
+        images = section(layout, "Sizes & Images", icon="TEXTURE", package=_PACKAGE, section_id="images", default_closed=True)
         if images is not None:
             images.label(text=f"{len(settings.records):,} tracked textures")
             if settings.records:
@@ -382,7 +384,7 @@ class HELIX_TEXTURES_PT_main(Panel):
                 item = settings.records[index]
                 images.label(text=_record_dimensions(item))
 
-        memory = section(layout, "Estimated Memory", icon="MEMORY", section_id="memory", default_closed=True)
+        memory = section(layout, "Estimated Memory", icon="MEMORY", package=_PACKAGE, section_id="memory", default_closed=True)
         if memory is not None:
             memory.operator("helix_textures.refresh_statistics", icon="FILE_REFRESH")
             def memory_row(label, original, half):
@@ -408,7 +410,7 @@ class HELIX_TEXTURES_PT_main(Panel):
             memory.label(text="Snapshot, not measured usage", icon="INFO")
             memory.label(text="Original buffers may remain in RAM")
 
-        about = section(layout, "About", icon="INFO", section_id="about", default_closed=True)
+        about = section(layout, "About", icon="INFO", package=_PACKAGE, section_id="about", default_closed=True)
         if about is not None:
             about.label(text="Both dimensions are halved")
             about.label(text="Original files stay unchanged")

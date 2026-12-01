@@ -17,8 +17,10 @@ import bpy
 from bpy.props import EnumProperty, FloatProperty, IntProperty, PointerProperty
 from mathutils import Vector
 
-from ._ui import section, setup_layout
+from ._updates.ui import section, setup_layout
 from ._updates import create_updater, sidebar as _sidebar
+
+_PACKAGE = __package__.rsplit(".", 1)[-1]
 
 
 _UPDATER = create_updater(__package__, __file__)
@@ -581,7 +583,7 @@ class VIEW3D_PT_camera_cull_timeline(bpy.types.Panel):
         has_camera = scene.camera is not None or bool(camera_cuts)
         group = _scene_group(scene)
         error = _group_error(group, scene)
-        scan = section(layout, "Camera Scan", icon="VIEW_CAMERA", section_id="sampling")
+        scan = section(layout, "Camera Scan", icon="VIEW_CAMERA", package=_PACKAGE, section_id="sampling")
         if scan is not None:
             scan.prop(scene, "camera", text="Camera")
             scan.prop(settings, "scope", text="Range")
@@ -602,12 +604,12 @@ class VIEW3D_PT_camera_cull_timeline(bpy.types.Panel):
             action.enabled = has_camera and start <= end and error is None
             action.scale_y = 1.25
             action.operator("object.camera_cull_timeline", icon="VIEWZOOM")
-        sampling = section(layout, "Sampling Options", icon="SETTINGS", section_id="sampling_options", default_closed=True)
+        sampling = section(layout, "Sampling Options", icon="SETTINGS", package=_PACKAGE, section_id="sampling_options", default_closed=True)
         if sampling is not None:
             sampling.prop(settings, "tolerance", text="Margin", slider=True)
             sampling.prop(settings, "substeps", text="Samples")
         if group is not None:
-            results = section(layout, "Results", icon="OUTLINER_COLLECTION", section_id="results")
+            results = section(layout, "Results", icon="OUTLINER_COLLECTION", package=_PACKAGE, section_id="results")
             if results is not None:
                 if error:
                     results.label(text="Shared or unrelated content", icon="ERROR")
@@ -621,7 +623,7 @@ class VIEW3D_PT_camera_cull_timeline(bpy.types.Panel):
                     results.operator("object.camera_cull_restore", text="Restore Collections", icon="LOOP_BACK")
         if "camera_cull_last_samples" in scene:
             layout.label(text=f"Last scan: {scene['camera_cull_last_samples']:,} samples ({scene['camera_cull_last_range']})")
-        help_box = section(layout, "About", icon="INFO", section_id="about", default_closed=True)
+        help_box = section(layout, "About", icon="INFO", package=_PACKAGE, section_id="about", default_closed=True)
         if help_box is not None:
             help_box.label(text="Reversible; no visibility keyframes")
             help_box.label(text="Rescan after camera or scene changes")

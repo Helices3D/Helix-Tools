@@ -104,12 +104,14 @@ class LayoutTrace:
         self.calls = {}
         self.root_calls = []
         self.controls = []
+        self.extras = {}
         self.layout = Layout(self)
 
 
 class Layout:
-    def __init__(self, trace, *, section=None, header=False, root=True, parent=None):
+    def __init__(self, trace, *, section=None, header=False, root=True, parent=None, extra=None):
         self.trace = trace
+        self.extra = extra
         self.section = section
         self.header = header
         self.root = root
@@ -134,7 +136,9 @@ class Layout:
 
     def _record(self, method, *arguments):
         entry = (method, *arguments)
-        if self.header:
+        if self.extra is not None:
+            self.trace.extras[self.extra].append(entry)
+        elif self.header:
             if method != "label":
                 raise AssertionError("Section headers should contain their label")
             self.trace.headers.append((self.section, *arguments))
@@ -145,12 +149,12 @@ class Layout:
 
     def _child(self, method):
         self._record(method)
-        return Layout(self.trace, section=self.section, root=False, parent=self)
+        return Layout(self.trace, section=self.section, root=False, parent=self, extra=self.extra)
 
-    def _control(self, kind, identifier, *, data=None, properties=None):
+    def _control(self, kind, identifier, *, data=None, properties=None, text=None):
         self.trace.controls.append({
             "kind": kind, "identifier": identifier, "data": data,
-            "properties": properties, "section": self.section,
+            "properties": properties, "section": self.section, "text": text,
             "enabled": self.enabled, "active": self.active,
         })
 
@@ -198,9 +202,24 @@ class Layout:
         operation.get_rna_type()
         self._record("operator", identifier)
         properties = SimpleNamespace()
-        self._control("operator", identifier, properties=properties)
+        self._control("operator", identifier, properties=properties, text=kwargs.get("text"))
         self.trace.controls[-1]["available"] = self.enabled and operation.poll()
         return properties
+
+    def _drawn(self, kind, identifier, cls, target, **kwargs):
+        # Header, menu and popover content is recorded apart from section calls.
+        if cls is None:
+            raise AssertionError(f"Unknown {kind}: {identifier}")
+        key = f"{kind}:{identifier}"
+        self.trace.extras.setdefault(key, [])
+        layout = Layout(self.trace, section=key, root=False, parent=self, extra=key)
+        cls.draw(SimpleNamespace(layout=layout), bpy.context)
+
+    def menu(self, menu, **kwargs):
+        self._drawn("menu", menu, bpy.types.Menu.bl_rna_get_subclass_py(menu, None), menu)
+
+    def popover(self, *, panel, **kwargs):
+        self._drawn("popover", panel, bpy.types.Panel.bl_rna_get_subclass_py(panel, None), panel)
 
     def separator(self, **kwargs):
         self._record("separator")
@@ -377,6 +396,11 @@ class SidebarDrawTests(unittest.TestCase):
         bpy.context.view_layer.update()
         before = self.snapshot()
         trace = LayoutTrace(mode=mode, closed_id=closed_id)
+        draw_header = getattr(panel, "draw_header_preset", None)
+        if draw_header is not None:
+            trace.extras["header"] = []
+            header = Layout(trace, section="header", root=False, extra="header")
+            draw_header(SimpleNamespace(layout=header), bpy.context)
         panel.draw(SimpleNamespace(layout=trace.layout), bpy.context)
         self.assertEqual(self.snapshot(), before, f"Drawing {panel.__name__} changed scene data")
         return trace
@@ -401,6 +425,40 @@ class SidebarDrawTests(unittest.TestCase):
                 for other, calls in opened.calls.items():
                     self.assertEqual(selected.calls[other], [] if other == identifier else calls)
         return opened
+
+    def test_tracer_counts_header_and_menu_controls(self):
+        ui = importlib.import_module("smart_empty._updates.ui")
+
+        class TRACER_MT_menu(bpy.types.Menu):
+            bl_label = "Tracer Menu"
+
+            def draw(self, context):
+                self.layout.operator("object.add_smart_empty_baked")
+
+        class TRACER_PT_header(bpy.types.Panel):
+            bl_label = "Tracer"
+            bl_space_type = "VIEW_3D"
+            bl_region_type = "UI"
+
+            def draw_header_preset(self, context):
+                ui.tool_header(self.layout, docs="README.md", menu="TRACER_MT_menu")
+
+            def draw(self, context):
+                self.layout.label(text="Body")
+
+        for cls in (TRACER_MT_menu, TRACER_PT_header):
+            bpy.utils.register_class(cls)
+            self.addCleanup(bpy.utils.unregister_class, cls)
+        for mode in ("open", "closed"):
+            trace = self.draw(TRACER_PT_header, mode=mode)
+            self.assertEqual(trace.calls, {})
+            self.assertEqual(trace.headers, [])
+            controls = {(c["identifier"], c["section"]) for c in trace.controls}
+            self.assertIn(("object.add_smart_empty_baked", "menu:TRACER_MT_menu"), controls)
+            self.assertIn(("wm.url_open", "header"), controls)
+            self.assertIn("header", trace.extras)
+            self.assertIn("menu:TRACER_MT_menu", trace.extras)
+            self.assertEqual(trace.root_calls, [("label", "Body", "NONE")])
 
     def test_all_registered_sidebars_keep_later_headers_when_bodies_close(self):
         self.populated_scene()

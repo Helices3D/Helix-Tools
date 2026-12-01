@@ -2,7 +2,7 @@
 
 The supported user runtime is **Blender 5.2.2 LTS**. Each directory under
 `addons/` is a complete, independent extension. They share layout conventions
-through independent local `_ui.py` helpers; installing one never requires another.
+through the mirrored `_updates/ui.py` helper; installing one never requires another.
 The optional `suite/helix_tools/` wrapper packages the same seven tools into one
 extension. Both installation choices preserve the tools' operator IDs and saved
 data keys. Disable one choice before enabling the other.

@@ -30,8 +30,10 @@ from bpy.props import (
     IntProperty, PointerProperty, StringProperty,
 )
 from bpy.types import Operator, Panel, PropertyGroup, UIList
-from ._ui import section, setup_layout
+from ._updates.ui import section, setup_layout
 from ._updates import create_updater, sidebar as _sidebar
+
+_PACKAGE = __package__.rsplit(".", 1)[-1]
 
 _UPDATER = create_updater(__package__, __file__)
 _SIDEBAR_OWNER = object()
@@ -1168,7 +1170,7 @@ class VIEW3D_PT_alsc_main(Panel):
     def draw(self, context):
         layout, settings = self.layout, _settings(context.scene)
         setup_layout(layout)
-        targets = section(layout, "Target Lights", icon='LIGHT', section_id="target_lights")
+        targets = section(layout, "Target Lights", icon='LIGHT', package=_PACKAGE, section_id="target_lights")
         if targets is not None:
             targets.prop(settings, "scope", text="Include")
             if settings.scope == 'COLLECTIONS':
@@ -1213,14 +1215,14 @@ class VIEW3D_PT_alsc_sizes(Panel):
         }[settings.size_light_types]
         icon = {'AREA': 'LIGHT_AREA', 'POINT': 'LIGHT_POINT',
                 'SPOT': 'LIGHT_SPOT', 'ALL3': 'LIGHT'}[settings.size_light_types]
-        sizes = section(layout, title, icon=icon, section_id="source_size")
+        sizes = section(layout, title, icon=icon, package=_PACKAGE, section_id="source_size")
         if sizes is not None:
             sizes.prop(settings, "size_light_types")
             sizes.prop(settings, "size_reduction", text="Reduction (Stops)", slider=True)
             percentage = math.exp2(-float(settings.size_reduction)) * 100.0
             sizes.label(text=f"Requested scale: {percentage:.3g}%")
             sizes.prop(settings, "minimum_size")
-        baseline = section(layout, "Saved Sizes", icon='FILE_BLEND', section_id="saved_baseline")
+        baseline = section(layout, "Saved Sizes", icon='FILE_BLEND', package=_PACKAGE, section_id="saved_baseline")
         if baseline is not None:
             capture = baseline.column(align=True)
             capture.enabled = any(obj.data.type in _size_types(settings)
@@ -1242,7 +1244,7 @@ class VIEW3D_PT_alsc_shadows(Panel):
     def draw(self, context):
         layout, settings = self.layout, _settings(context.scene)
         setup_layout(layout)
-        shadows = section(layout, "Shadow Detail", icon='LIGHT', section_id="shadow_detail")
+        shadows = section(layout, "Shadow Detail", icon='LIGHT', package=_PACKAGE, section_id="shadow_detail")
         if shadows is not None:
             shadows.prop(settings, "shadow_preset")
             shadows.prop(settings, "shadow_filter")
@@ -1252,7 +1254,7 @@ class VIEW3D_PT_alsc_shadows(Panel):
             blur = shadows.column()
             blur.active = settings.shadow_jitter
             blur.prop(settings, "shadow_overblur")
-        apply = section(layout, "Apply Shadows", icon='CHECKMARK', section_id="apply_shadows")
+        apply = section(layout, "Apply Shadows", icon='CHECKMARK', package=_PACKAGE, section_id="apply_shadows")
         if apply is not None:
             apply.prop(settings, "shadow_scope", text="Targets")
             apply.prop(settings, "shadow_casting", text="Casting")
@@ -1277,7 +1279,7 @@ class VIEW3D_PT_alsc_scene(Panel):
     def draw(self, context):
         layout, settings = self.layout, _settings(context.scene)
         setup_layout(layout)
-        quality = section(layout, "Eevee Render Preset", icon='SCENE', section_id="scene_quality")
+        quality = section(layout, "Eevee Render Preset", icon='SCENE', package=_PACKAGE, section_id="scene_quality")
         if quality is not None:
             quality.label(text="128 samples; 4 rays; 12 steps")
             quality.label(text="2 GB shadows; 1 GB probes")
@@ -1285,7 +1287,7 @@ class VIEW3D_PT_alsc_scene(Panel):
             quality.operator("alsc.eevee_scene_quality", icon='SCENE')
             quality.operator("alsc.restore_render_settings", text="Restore Render Settings", icon='LOOP_BACK')
             quality.label(text="Reversible: Restore or Undo.", icon='INFO')
-        startup = section(layout, "Blender Startup", icon='FILE_BLEND', section_id="startup", default_closed=True)
+        startup = section(layout, "Blender Startup", icon='FILE_BLEND', package=_PACKAGE, section_id="startup", default_closed=True)
         if startup is not None:
             startup.label(text="Saves scene + layout.")
             startup.operator("alsc.save_suggested_startup", text="Back Up & Save Startup", icon='FILE_TICK')

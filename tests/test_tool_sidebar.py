@@ -15,7 +15,10 @@ from unittest import mock
 
 import bpy
 
+import test_sidebar
 from test_integration import MODULE_NAMES, PUBLIC_OPERATORS
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def _viewport_panels(module):
@@ -157,6 +160,22 @@ class _SidebarCase(unittest.TestCase):
         self.assertEqual(root.bl_space_type, "VIEW_3D")
         self.assertEqual(root.bl_region_type, "UI")
         return root
+
+
+class SharedLayoutHelperTests(unittest.TestCase):
+    def test_every_package_uses_the_mirrored_layout_helper(self):
+        canonical = (ROOT / "shared/helix_updates/ui.py").read_bytes()
+        for name in MODULE_NAMES:
+            with self.subTest(package=name):
+                self.assertFalse((ROOT / "addons" / name / "_ui.py").exists())
+                self.assertEqual((ROOT / "addons" / name / "_updates/ui.py").read_bytes(), canonical)
+        self.assertFalse((ROOT / "addons/texture_resolution/_layout.py").exists())
+
+    def test_section_ids_use_the_explicit_package(self):
+        ui = importlib.import_module("smart_empty._updates.ui")
+        trace = test_sidebar.LayoutTrace()
+        ui.section(trace.layout, "Options", package="smart_empty", section_id="options")
+        self.assertEqual(trace.panels, [("helix_tools.smart_empty.options", False)])
 
 
 class SharedSidebarOwnershipTests(_SidebarCase):

@@ -22,8 +22,10 @@ from bpy.props import BoolProperty, PointerProperty
 
 from ._groups import GROUP_PROPERTY_NAME, cloth_groups, model_override_poll
 from ._settings import configure_preferences, set_confirmation_enabled, should_confirm_reset
-from ._ui import section, setup_layout
+from ._updates.ui import section, setup_layout
 from ._updates import create_updater, sidebar as _sidebar
+
+_PACKAGE = __package__.rsplit(".", 1)[-1]
 
 _UPDATER = create_updater(__package__, __file__)
 _SIDEBAR_OWNER = object()
@@ -327,7 +329,7 @@ class VIEW3D_PT_ClothManager(bpy.types.Panel):
             layout.label(text="Add Cloth physics to an object to begin", icon="INFO")
             return
 
-        operations = section(layout, "Batch Cache Actions", icon="MOD_PHYSICS", section_id="cache_actions")
+        operations = section(layout, "Batch Cache Actions", icon="MOD_PHYSICS", package=_PACKAGE, section_id="cache_actions")
         if operations is not None:
             targets, _ = cloth_targets(context)
             operations.label(text=f"{len(targets)} cloth caches included", icon="MOD_CLOTH")
@@ -343,7 +345,7 @@ class VIEW3D_PT_ClothManager(bpy.types.Panel):
                 has_checked = any(getattr(obj, PROPERTY_NAME, False) for obj in cloth_objects)
                 operations.label(text="Checked objects are unavailable" if has_checked else "Check cloth objects below", icon="INFO")
 
-        objects = section(layout, "Cloth Objects", icon="OBJECT_DATAMODE", section_id="cloth_objects")
+        objects = section(layout, "Cloth Objects", icon="OBJECT_DATAMODE", package=_PACKAGE, section_id="cloth_objects")
         if objects is not None:
             checks = objects.row(align=True)
             checks.enabled = any(_object_skip_reason(context, obj) is None for obj in cloth_objects)
@@ -352,7 +354,7 @@ class VIEW3D_PT_ClothManager(bpy.types.Panel):
         for group in cloth_groups(context.scene, cloth_objects):
             icon = "ARMATURE_DATA" if group.model is not None and group.model.type == "ARMATURE" else "OUTLINER_OB_MESH"
             objects = section(layout, f"{group.label} ({len(group.objects)})",
-                              icon=icon, section_id=group.key)
+                              icon=icon, package=_PACKAGE, section_id=group.key)
             if objects is None:
                 continue
             for obj in group.objects:
@@ -390,7 +392,7 @@ class VIEW3D_PT_ClothManager(bpy.types.Panel):
                         column.label(text="External cache; skipped", icon="INFO")
                 objects.separator()
 
-        grouping = section(layout, "Grouping", icon="OUTLINER", section_id="grouping", default_closed=True)
+        grouping = section(layout, "Grouping", icon="OUTLINER", package=_PACKAGE, section_id="grouping", default_closed=True)
         if grouping is not None:
             for obj in sorted(cloth_objects, key=lambda obj: obj.name.casefold()):
                 column = grouping.column(align=True)
@@ -398,7 +400,7 @@ class VIEW3D_PT_ClothManager(bpy.types.Panel):
                 column.label(text=obj.name, icon="MOD_CLOTH")
                 column.prop(obj, GROUP_PROPERTY_NAME, text="Model")
 
-        about = section(layout, "About", icon="INFO", section_id="about", default_closed=True)
+        about = section(layout, "About", icon="INFO", package=_PACKAGE, section_id="about", default_closed=True)
         if about is not None:
             about.label(text="Play from cache start before baking.")
             about.label(text="Bake keeps existing simulated frames.")
