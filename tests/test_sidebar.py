@@ -901,21 +901,84 @@ class SidebarDrawTests(unittest.TestCase):
         menu = [c for c in trace.controls if c["section"] == "menu:CLOTH_MT_more"]
         self.assertEqual({c["text"] for c in menu}, {"Check All", "Uncheck All"})
 
-    def test_cloth_group_discovery_is_cached_and_not_rescanned_in_draw(self):
-        for index in range(2):
-            self.cloth_named(f"Cage {index}")
-        module = self.modules["cloth_cache_manager"]
-        panel = self.panels["cloth_cache_manager"][0]
+    def installed_scene_cache(self, module):
         was_installed = module.scene_cache._state().installed
         module.scene_cache.install()
-        try:
-            with mock.patch.object(module, "cloth_groups", wraps=module.cloth_groups) as groups:
-                self.draw(panel)
-                self.draw(panel)
-            self.assertLessEqual(groups.call_count, 1)
-        finally:
-            if not was_installed:
-                module.scene_cache.uninstall()
+        if not was_installed:
+            self.addCleanup(module.scene_cache.uninstall)
+
+    def test_cloth_group_discovery_is_cached_and_not_rescanned_in_draw(self):
+        cages = [self.cloth_named(f"Cage {index}") for index in range(2)]
+        module = self.modules["cloth_cache_manager"]
+        panel = self.panels["cloth_cache_manager"][0]
+        self.installed_scene_cache(module)
+        with mock.patch.object(module, "cloth_groups", wraps=module.cloth_groups) as groups:
+            self.draw(panel)
+            self.draw(panel)
+        self.assertEqual(groups.call_count, 1)
+
+        # A Model override regroups the cage on the next draw, with no depsgraph update.
+        model = self.mesh("Override Model")
+        bpy.context.view_layer.update()
+        self.draw(panel)
+        cages[0].cloth_tool_model = model
+        trace = self.draw(panel)
+        section = next(identifier for identifier, title, _ in trace.headers
+                       if title == "Override Model (1)")
+        self.assertEqual([c["data"] for c in trace.controls
+                          if c["section"] == section and c["identifier"] == "cloth_tool_selected"],
+                         [cages[0]])
+
+    def test_cloth_draw_resolves_cached_cages_without_walking_the_scene(self):
+        cages = [self.cloth_named(f"Cage {index}") for index in range(3)]
+        excluded = bpy.data.collections.new("Excluded Cages")
+        self.scene.collection.children.link(excluded)
+        hidden = self.cloth_named("Excluded Cage")
+        excluded.objects.link(hidden)
+        self.scene.collection.objects.unlink(hidden)
+        bpy.context.view_layer.layer_collection.children["Excluded Cages"].exclude = True
+        module = self.modules["cloth_cache_manager"]
+        panel = self.panels["cloth_cache_manager"][0]
+        self.installed_scene_cache(module)
+        self.draw(panel)  # Warm the cache.
+
+        class CountingScene:
+            """The real scene, except that every use of scene.objects is counted."""
+
+            def __init__(self, scene):
+                self.scene, self.lookups = scene, []
+
+            def __getattr__(self, name):
+                if name == "objects":
+                    self.lookups.append(name)
+                return getattr(self.scene, name)
+
+        counting = CountingScene(self.scene)
+        context = SimpleNamespace(scene=counting, view_layer=bpy.context.view_layer,
+                                  mode=bpy.context.mode, object=bpy.context.object)
+        trace = LayoutTrace()
+        with mock.patch.object(module, "cloth_groups", wraps=module.cloth_groups) as groups:
+            panel.draw(SimpleNamespace(layout=trace.layout), context)
+        self.assertEqual(groups.call_count, 0)
+        listed = [c["data"] for c in trace.controls if c["identifier"] == "cloth_tool_selected"]
+        self.assertEqual(set(listed), set(cages) | {hidden})
+        # Only the cage outside the view layer falls back to scene.objects.
+        self.assertEqual(len(counting.lookups), 1)
+
+    def test_hair_setup_lookup_is_cached_and_not_rescanned_in_draw(self):
+        self.hair(built=True)
+        module = self.modules["hair_contact_culler"]
+        panel = self.panels["hair_contact_culler"][0]
+        self.installed_scene_cache(module)
+        self.draw(panel)  # Warm the cache.
+        with mock.patch.object(module, "bundles", wraps=module.bundles) as walk, \
+                mock.patch.object(module, "find_bundle", wraps=module.find_bundle) as lookup:
+            for mode in ("open", "closed", "defaults"):
+                trace = self.draw(panel, mode=mode)
+        self.assertEqual((walk.call_count, lookup.call_count), (0, 0))
+        self.assertIn(("operator", "helix.hair_cull_build"), trace.root_calls)
+        self.assertTrue(all(c["available"] for c in trace.controls
+                            if c["section"] == "menu:HAIR_MT_more"))
 
     def test_cloth_model_sections_collapse_independently_and_keep_every_cage(self):
         models = [self.mesh(name) for name in ("Orc A", "Orc B")]

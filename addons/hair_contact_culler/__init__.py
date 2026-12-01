@@ -40,6 +40,26 @@ def find_bundle(source):
     return next((m for m in bundles() if m.helix_hair_cull.source==source),None)
 
 
+def cached_bundle(scene,source):
+    """The setup object for ``source`` without walking every object on each redraw (R7).
+
+    The scene cache keeps the setup object's name; it is resolved by name and
+    checked, so a renamed or removed setup cannot be returned by mistake.
+    """
+    if source is None or scene is None: return None
+    key=f'hair_contact_culler.bundle:{source.name}'
+    def compute():
+        meta=find_bundle(source)
+        return meta.name if meta else ''
+    for _ in range(2):
+        name=scene_cache.get(scene,key,compute)
+        meta=bpy.data.objects.get(name) if name else None
+        if not name or (meta is not None and meta.helix_hair_cull.is_bundle and meta.helix_hair_cull.source==source):
+            return meta
+        scene_cache.invalidate()  # The cached name went stale before a depsgraph update.
+    return None
+
+
 def resolve_source(context):
     """Allow selecting one hair and its garments in either order."""
     active=context.active_object
@@ -101,16 +121,21 @@ def input_problem(source,garments,scene=None):
     return scene_cache.get(scene,key,lambda:_source_problem(source,garments))
 
 
-def build_readiness(context):
+_LOOKUP=object()
+
+
+def build_readiness(context,source=_LOOKUP,meta=_LOOKUP):
+    """(ready, message) for Build. The panel passes the source and setup it already resolved."""
     if context.mode!='OBJECT': return False,'Switch to Object Mode to build the hair trim.'
-    source=resolve_source(context)
+    if source is _LOOKUP: source=resolve_source(context)
     if not source:
         return False,'Select one native hair object and its mesh garments.'
-    meta=find_bundle(source)
+    if meta is _LOOKUP: meta=cached_bundle(context.scene,source)
     if meta:
         items=meta.helix_hair_cull.items
         if not items: return False,'Add at least one garment before rebuilding.'
-        if any(not i.obj or i.obj.type!='MESH' or i.obj.name not in context.scene.objects for i in items):
+        # Scene membership is checked by the cached input_problem below, not by a walk here.
+        if any(not i.obj or i.obj.type!='MESH' for i in items):
             return False,'Replace missing or non-mesh garments before rebuilding.'
         problem=input_problem(source,[i.obj for i in items],context.scene)
         return (False,problem) if problem else (True,'Rebuild uses the garment list below.')
@@ -120,6 +145,14 @@ def build_readiness(context):
     problem=input_problem(source,others,context.scene)
     if problem: return False,problem
     return True,f'Ready: {source.name} and {len(others)} garment'+('s.' if len(others)!=1 else '.')
+
+
+def _setup_available(cls,context):
+    """Poll for actions on an existing setup; reads the cached setup lookup only."""
+    if cached_bundle(getattr(context,'scene',None),resolve_source(context)) is None:
+        cls.poll_message_set('Select hair that has a trim setup.')
+        return False
+    return True
 
 
 def owned_modifier(meta):
@@ -520,6 +553,8 @@ class HC_OT_build(bpy.types.Operator):
 class HC_OT_remove(bpy.types.Operator):
     bl_idname='helix.hair_cull_remove'; bl_label='Remove Setup'; bl_options={'REGISTER','UNDO'}
     bl_description='Restore the original groom and remove only this add-on\'s modifier, trim attributes and settings'
+    @classmethod
+    def poll(cls,context): return _setup_available(cls,context)
     def invoke(self,context,event):
         return context.window_manager.invoke_confirm(self,event,title='Remove Hair Trim Setup?',confirm_text='Remove',
                                                      message='Restores the original groom and removes this add-on\'s modifier, trim attributes and settings.')
@@ -532,6 +567,8 @@ class HC_OT_remove(bpy.types.Operator):
 class HC_OT_validate(bpy.types.Operator):
     bl_idname='helix.hair_cull_validate'; bl_label='Check Saved Inputs'; bl_options={'REGISTER','UNDO'}
     bl_description='Check whether stored source data and setup still match. Does not recompute collisions; rebuild after a pose or fit change'
+    @classmethod
+    def poll(cls,context): return _setup_available(cls,context)
     def execute(self,context):
         meta=find_bundle(resolve_source(context))
         if not meta: return {'CANCELLED'}
@@ -611,8 +648,8 @@ class HC_PT_panel(HelixPanel,bpy.types.Panel):
 
     def draw(self,context):
         layout=setup_layout(self.layout)
-        source=resolve_source(context); meta=find_bundle(source)
-        ready,message=build_readiness(context)
+        source=resolve_source(context); meta=cached_bundle(context.scene,source)
+        ready,message=build_readiness(context,source,meta)
         if not meta:
             others=[o for o in context.selected_objects if o!=source] if source else []
             if source and others:

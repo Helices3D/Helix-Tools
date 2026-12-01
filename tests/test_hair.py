@@ -208,6 +208,30 @@ class HairCullingTests(unittest.TestCase):
         for name in ("README.md", "WORKFLOW.md"):
             self.assertNotIn("0.2.1", (folder / name).read_text())
 
+    def test_setup_actions_need_a_setup_for_the_selected_hair(self):
+        source, garment = make_hair(), make_garment()
+        select_objects(source, garment)
+        self.assertFalse(bpy.ops.helix.hair_cull_remove.poll())
+        self.assertFalse(bpy.ops.helix.hair_cull_validate.poll())
+        self.assertEqual(bpy.ops.helix.hair_cull_build(), {"FINISHED"})
+        self.assertTrue(bpy.ops.helix.hair_cull_remove.poll())
+        self.assertTrue(bpy.ops.helix.hair_cull_validate.poll())
+        select_objects(garment)
+        self.assertFalse(bpy.ops.helix.hair_cull_remove.poll())
+        select_objects(source)
+        self.assertEqual(bpy.ops.helix.hair_cull_remove(), {"FINISHED"})
+        self.assertFalse(bpy.ops.helix.hair_cull_remove.poll())
+
+    def test_rebuild_reports_a_garment_moved_to_another_scene(self):
+        source, garment, meta = self.build()
+        other = bpy.data.scenes.new("Other Scene")
+        other.collection.objects.link(garment)
+        bpy.context.scene.collection.objects.unlink(garment)
+        bpy.context.view_layer.update()
+        self.assertEqual(hair.build_readiness(bpy.context),
+                         (False, "Garments must be in the same scene as the hair."))
+        self.assertFalse(bpy.ops.helix.hair_cull_build.poll())
+
     def test_validate_is_undoable(self):
         self.assertIn("UNDO", hair.HC_OT_validate.bl_options)
 

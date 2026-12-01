@@ -327,6 +327,22 @@ def _cage_groups(scene):
     return scene_cache.get(scene, "cloth_cache_manager.groups", compute)
 
 
+def _cage_object(context, name):
+    """Resolve a cached cage name through the view layer's flat object list.
+
+    ``scene.objects.get`` walks the whole collection tree and is markedly slower,
+    so it is only the fallback for cages outside the current view layer (for
+    example in an excluded collection).
+    """
+    obj = context.view_layer.objects.get(name)
+    return obj if obj is not None else context.scene.objects.get(name)
+
+
+def _model_override_changed(obj, context):
+    """A Model override changes grouping without a depsgraph update; drop cached groups."""
+    scene_cache.invalidate()
+
+
 def _cloth_modifiers(obj):
     return [modifier for modifier in obj.modifiers if modifier.type == "CLOTH"]
 
@@ -372,7 +388,7 @@ class VIEW3D_PT_ClothManager(bpy.types.Panel):
             layout.label(text="Add Cloth physics to an object to begin", icon="INFO")
             return
         # Names come from the cache; objects are resolved by name, not scanned.
-        resolved = [[scene.objects.get(name) for name in names] for *_, names in groups]
+        resolved = [[_cage_object(context, name) for name in names] for *_, names in groups]
         resolved = [[obj for obj in objects if obj is not None] for objects in resolved]
         cages = [obj for objects in resolved for obj in objects]
         included = [obj for obj in cages if getattr(obj, PROPERTY_NAME, False)]
@@ -485,7 +501,7 @@ def register():
         setattr(bpy.types.Object, GROUP_PROPERTY_NAME, PointerProperty(
             name="Model",
             description="Override automatic grouping with the model or rig this cage affects; clear to detect automatically",
-            type=bpy.types.Object, poll=model_override_poll,
+            type=bpy.types.Object, poll=model_override_poll, update=_model_override_changed,
         ))
         _owned_properties[GROUP_PROPERTY_NAME] = bpy.types.Object.__dict__[GROUP_PROPERTY_NAME]
     except Exception:
