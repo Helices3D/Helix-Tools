@@ -739,6 +739,38 @@ class SidebarDrawTests(unittest.TestCase):
         build = [c for c in trace.controls if c["identifier"] == "helix.hair_cull_build"]
         self.assertFalse(build[0]["available"])
 
+    def test_hair_garment_rows_say_which_trim_is_off(self):
+        self.hair(built=True)
+        panel = self.panels["hair_contact_culler"][0]
+
+        def row_labels():
+            trace = self.draw(panel)
+            return [e for e in trace.calls["helix_tools.hair_contact_culler.garments"] if e[0] == "label"]
+
+        self.assertEqual(row_labels()[0][1:], ("Sidebar Garment", "MESH_DATA"))
+        hidden = bpy.data.collections.new("Render Off")
+        self.scene.collection.children.link(hidden)
+        hidden.objects.link(self.garment)
+        self.scene.collection.objects.unlink(self.garment)
+        self.view_layer = bpy.context.view_layer
+        self.view_layer.layer_collection.children["Render Off"].collection.hide_render = True
+        self.assertEqual(row_labels()[0][1:], ("Sidebar Garment (no render trim)", "HIDE_ON"))
+        self.garment.hide_set(True)
+        self.assertEqual(row_labels()[0][1:], ("Sidebar Garment (no trim)", "HIDE_ON"))
+        hidden.hide_render = False
+        self.assertEqual(row_labels()[0][1:], ("Sidebar Garment (no viewport trim)", "HIDE_ON"))
+
+    def test_hair_stale_and_blocked_draws_one_error_line(self):
+        self.hair(built=True)
+        self.metadata.helix_hair_cull.valid = False
+        self.metadata.helix_hair_cull.status = "Stale: something changed; rebuild"
+        self.source.scale = (1, 2, 1)
+        bpy.context.view_layer.update()
+        trace = self.draw(self.panels["hair_contact_culler"][0])
+        errors = [e for e in trace.root_calls if e[0] == "label" and e[2] == "ERROR"]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("Apply the hair object's scale first", errors[0][1])
+
     def test_hair_header_menu_holds_check_and_remove(self):
         self.hair(built=True)
         trace = self.draw(self.panels["hair_contact_culler"][0])

@@ -71,7 +71,7 @@ def _curve_problem(obj):
     return None
 
 
-def _source_problem(source,garments,scene):
+def _source_problem(source,garments):
     if not source or source.type!='CURVES': return 'Select one native hair object and its mesh garments.'
     problem=_curve_problem(source)
     if problem: return problem
@@ -98,7 +98,7 @@ def input_problem(source,garments,scene=None):
     scene=scene or bpy.context.scene
     names='|'.join(o.name if o else '' for o in garments)
     key=f'hair_contact_culler.input_problem:{source.name if source else ""}:{names}'
-    return scene_cache.get(scene,key,lambda:_source_problem(source,garments,scene))
+    return scene_cache.get(scene,key,lambda:_source_problem(source,garments))
 
 
 def build_readiness(context):
@@ -264,6 +264,19 @@ def active_bits(meta,render=False):
     return out
 
 
+def garment_visibility(scene,view_layer,meta):
+    """Cached ((name, no_viewport_trim, no_render_trim), ...) for the garment list; plain values only."""
+    s=meta.helix_hair_cull
+    names=tuple(i.obj.name if i.obj else '' for i in s.items)
+    def compute():
+        out=[]
+        for name in names:
+            obj=bpy.data.objects.get(name) if name else None
+            out.append((name,bool(obj) and not obj.visible_get(view_layer=view_layer),bool(obj) and not _render_visible(obj,scene,view_layer)))
+        return tuple(out)
+    return scene_cache.get(scene,f"hair_contact_culler.garment_visibility:{meta.name}:{'|'.join(names)}",compute)
+
+
 def sync(meta,deep=False):
     s=meta.helix_hair_cull; mod=owned_modifier(meta)
     if not mod: s.valid=False; s.status='Build required'; return
@@ -295,7 +308,7 @@ def create_bundle(source,items,scene=None):
     if not source: raise InputError('Select one native hair object and its mesh garments.')
     if find_bundle(source): raise InputError('Hair already has a setup')
     items=list(dict.fromkeys(items))
-    problem=_source_problem(source,items,scene or bpy.context.scene)
+    problem=_source_problem(source,items)
     if problem: raise InputError(problem)
     meta=bpy.data.objects.new('Hair Culling Settings',None); (scene or bpy.context.scene).collection.objects.link(meta)
     meta.hide_viewport=True; meta.hide_render=True
@@ -315,7 +328,7 @@ def compile_bundle(meta):
     saved_items=[i.obj for i in s.compiled_items]
     _busy=True
     try:
-        problem=_source_problem(src,[i.obj for i in s.items],bpy.context.scene)
+        problem=_source_problem(src,[i.obj for i in s.items])
         if problem: raise InputError(problem)
         raw_offsets,_,_=read_curves(src)
         np=len(src.data.points); nc=len(raw_offsets)
@@ -613,8 +626,9 @@ class HC_PT_panel(HelixPanel,bpy.types.Panel):
         row=layout.row()
         row.label(text=f"Hair: {source.name}",icon='CURVES')
         if s.valid: row.label(text='Trim built',icon='CHECKMARK')
-        else: wrapped_label(layout,s.status,context,icon='ERROR')
+        # One warning line at most: an input problem blocks Rebuild, so it wins over a stale status.
         if not ready: wrapped_label(layout,message,context,icon='ERROR')
+        elif not s.valid: wrapped_label(layout,s.status,context,icon='ERROR')
         primary(layout,HC_OT_build.bl_idname,text='Rebuild Hair Trim',icon='FILE_REFRESH',enabled=ready)
         view=layout.column(); view.enabled=s.valid and not s.preview_original
         view.prop(s,'mode',text='Viewport',expand=True)
@@ -624,11 +638,13 @@ class HC_PT_panel(HelixPanel,bpy.types.Panel):
 
         setup=section(layout,f'Garments ({len(s.items)})',icon='MESH_DATA',package=_PACKAGE,section_id='garments',default_closed=True)
         if setup is not None:
+            visibility=garment_visibility(context.scene,context.view_layer,meta)
             for i,item in enumerate(s.items):
                 row=setup.row(align=True)
                 if item.obj:
-                    hidden=not item.obj.visible_get(view_layer=context.view_layer) or item.obj.hide_render
-                    row.label(text=item.obj.name,icon='HIDE_ON' if hidden else 'MESH_DATA')
+                    _,no_view,no_render=visibility[i]
+                    note=' (no trim)' if no_view and no_render else ' (no viewport trim)' if no_view else ' (no render trim)' if no_render else ''
+                    row.label(text=item.obj.name+note,icon='HIDE_ON' if note else 'MESH_DATA')
                 else: row.label(text='Missing garment',icon='ERROR')
                 row.prop(item,'viewport',text='',icon='RESTRICT_VIEW_OFF')
                 row.prop(item,'render',text='',icon='RESTRICT_RENDER_OFF')
