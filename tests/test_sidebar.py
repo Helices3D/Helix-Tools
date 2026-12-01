@@ -5,6 +5,7 @@ models only UI construction; native interactive redraw is checked separately.
 """
 
 import importlib
+import json
 import tempfile
 import sys
 from pathlib import Path
@@ -1038,6 +1039,32 @@ class SidebarDrawTests(unittest.TestCase):
             trace = self.draw(panel)
         self.assertFalse([e for e in trace.calls[options] if e[0] == "label"])
         self.assertEqual(trace.root_calls[-1], ("label", "Frame rate must be above 0", "ERROR"))
+
+    def test_texture_status_shows_mixed_resolutions_and_preparing(self):
+        addon = self.modules["texture_resolution"]
+        panel = self.panels["texture_resolution"][0]
+        settings = self.scene.helix_texture_resolution
+        settings.output_directory = tempfile.gettempdir()  # No unsaved-file line in the main area.
+        settings.last_report = "Setup stopped: 1 images; 0 unchanged; 0 skipped; 0 failed"
+        statistics = {"original_ram": 0, "half_ram": 0, "current_ram": 0, "original_vram": 0,
+                      "half_vram": 0, "current_vram": 0, "count": 2, "current_mode": "MIXED"}
+        settings.statistics_json = json.dumps(statistics)
+
+        def status_lines():
+            return [e for e in self.draw(panel).root_calls if e[0] == "label"]
+
+        self.assertEqual(status_lines(), [("label", "Mixed resolutions in use", "INFO")])
+        statistics["current_mode"] = "HALF"
+        settings.statistics_json = json.dumps(statistics)
+        self.assertEqual(status_lines(), [("label", "Setup stopped: 1 images · 0 unchanged · 0 skipped · 0 failed", "INFO")])
+        # Between invoke and the first modal step there is no progress entry yet.
+        pointer = self.scene.as_pointer()
+        addon._RUNNING_SCENES.add(pointer)
+        self.addCleanup(addon._RUNNING_SCENES.discard, pointer)
+        self.assertEqual(status_lines(), [("label", "Preparing textures… (Esc to stop)", "TIME")])
+        addon._PROGRESS[pointer] = (1, 2, "wood_albedo")
+        self.addCleanup(addon._PROGRESS.pop, pointer, None)
+        self.assertEqual(status_lines(), [("label", "Preparing 1 of 2: wood_albedo (Esc to stop)", "TIME")])
 
     def test_smart_empty_anchor_count_is_only_in_the_header_unless_empty(self):
         panel = self.panels["smart_empty"][0]

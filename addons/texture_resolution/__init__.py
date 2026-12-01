@@ -33,6 +33,8 @@ _OWNED_SCENE_PROPERTY = None
 _RUNNING_SCENES = set()
 _ACTIVE_OPERATORS = []
 _PROGRESS: dict[int, tuple[int, int, str]] = {}
+PREPARING = "Preparing textures… (Esc to stop)"
+MIXED_STATUS = "Mixed resolutions in use"
 
 
 class HELIX_TEXTURES_PG_Record(PropertyGroup):
@@ -90,13 +92,17 @@ def progress_text(scene):
 
 
 def memory_line(snapshot):
-    """One summary line: texture count and estimated VRAM before and after."""
+    """One summary line: texture count and estimated VRAM before and after.
+
+    Both values share one unit, picked from the larger: MB below 1 GB, else GB.
+    """
     if not snapshot.get("available"):
         return "Statistics not available"
-    gib = 2 ** 30
+    original, half = snapshot["original_vram"], snapshot["half_vram"]
+    scale, unit = (2 ** 30, "GB") if max(original, half) >= 2 ** 30 else (2 ** 20, "MB")
     count = snapshot["count"]
     return (f"{count:,} texture{'' if count == 1 else 's'} · est. VRAM "
-            f"{snapshot['original_vram'] / gib:.1f} GB → {snapshot['half_vram'] / gib:.1f} GB")
+            f"{original / scale:.1f} {unit} → {half / scale:.1f} {unit}")
 
 
 def _tag_redraw(context):
@@ -383,9 +389,13 @@ class HELIX_TEXTURES_PT_main(Panel):
             row.operator("helix_textures.switch_resolution", text="Original", depress=mode == "ORIGINAL").mode = "ORIGINAL"
             row.operator("helix_textures.switch_resolution", text="Half Resolution", depress=mode == "HALF").mode = "HALF"
 
-        progress = progress_text(context.scene) if busy else None
-        if progress:
-            status(layout, progress, icon="TIME")
+        details = "helix_textures.details" if settings.last_report else None
+        if busy:
+            # Before the first modal step there is no progress yet; never show the previous run's report.
+            status(layout, progress_text(context.scene) or PREPARING, icon="TIME")
+        elif mode == "MIXED":
+            # Actionable state (for example after Esc mid-setup), so it wins over the last report.
+            status(layout, MIXED_STATUS, icon="INFO", details=details)
         elif settings.last_report:
             status(layout, settings.last_report.replace(";", " ·"), icon="INFO", details="helix_textures.details")
         if not bpy.data.filepath and not settings.output_directory:
