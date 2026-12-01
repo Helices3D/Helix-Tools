@@ -78,7 +78,7 @@ def _properties():
 
 def _module_classes(module):
     """Include tool classes and their separately owned updater preferences/actions."""
-    bases = (bpy.types.Operator, bpy.types.Panel, bpy.types.PropertyGroup,
+    bases = (bpy.types.Operator, bpy.types.Panel, bpy.types.Menu, bpy.types.PropertyGroup,
              bpy.types.UIList, bpy.types.AddonPreferences)
     local = tuple(
         cls for cls in vars(module).values()

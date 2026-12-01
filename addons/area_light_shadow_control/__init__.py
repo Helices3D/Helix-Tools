@@ -2,13 +2,14 @@
 """Light-source sizing and Eevee shadow controls for Blender 5.2.2 LTS.
 
 Physical emitter dimensions are always calculated from a saved baseline, never
-from the previous slider result. No handlers run when opening a project.
+from the previous slider result. No sizing handlers run when opening a project;
+a load handler only refreshes whether a saved startup file can be restored.
 """
 
 bl_info = {
     "name": "Light Size and Shadow Control",
     "author": "Codex, Helices3D",
-    "version": (1, 5, 0),
+    "version": (1, 6, 0),
     "blender": (5, 2, 2),
     "location": "3D Viewport > Sidebar > Helix Tools",
     "description": "Resize light sources and enable Eevee shadows in one click",
@@ -29,9 +30,11 @@ from bpy.props import (
     BoolProperty, CollectionProperty, EnumProperty, FloatProperty,
     IntProperty, PointerProperty, StringProperty,
 )
-from bpy.types import Operator, Panel, PropertyGroup, UIList
-from ._ui import section, setup_layout
-from ._updates import create_updater, sidebar as _sidebar
+from bpy.types import Menu, Operator, Panel, PropertyGroup, UIList
+from ._updates.ui import primary, section, setup_layout, status, tool_header
+from ._updates import create_updater, scene_cache, sidebar as _sidebar
+
+_PACKAGE = __package__.rsplit(".", 1)[-1]
 
 _UPDATER = create_updater(__package__, __file__)
 _SIDEBAR_OWNER = object()
@@ -44,7 +47,15 @@ STARTUP_RECEIPT = ".helix-tools-startup-backup-v1.json"
 _BUSY_SCENES = set()
 _REGISTERED_CLASSES = []
 _SCENE_PROPERTY_OWNED = False
+# Whether a tool-saved startup can be restored. Polls read this flag instead of
+# the disk; register(), file loads and both startup operators refresh it.
+_STARTUP_RESTORE_AVAILABLE = False
+# What that restore returns to: 'factory', a backup file name, or '' when unknown.
+_STARTUP_RESTORE_TARGET = ""
 _EXPECTED_ERRORS = (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError)
+NO_STATUS = "No changes yet."
+# Names the button that recaptures a baseline; it lives in the panel header menu.
+RECAPTURE_HINT = "use Set Baseline (header menu) at Reduction 0"
 
 
 def _key(item):
@@ -93,6 +104,27 @@ def _object_scope(scene, settings, every_scene_light=False):
 
 def _size_types(settings):
     return {'AREA', 'POINT', 'SPOT'} if settings.size_light_types == 'ALL3' else {settings.size_light_types}
+
+
+def _scope_counts(scene, settings):
+    """Draw-time ``(lights in scope, resizable lights in scope)`` from the scene cache.
+
+    Scene edits invalidate the cache; the key covers the settings the counts
+    depend on, which can change without a depsgraph update.
+    """
+    collections = ()
+    if settings.scope == 'COLLECTIONS':
+        collections = tuple(item.collection.as_pointer() if item.collection is not None else 0
+                            for item in settings.collections)
+    key = (f"area_light_shadow_control.count:{settings.scope}:"
+           f"{settings.size_light_types}:{collections}")
+
+    def compute():
+        objects = _object_scope(scene, settings)
+        types = _size_types(settings)
+        return len(objects), sum(obj.data.type in types for obj in objects)
+
+    return scene_cache.get(scene, key, compute)
 
 
 def _prepare_lights(scene, settings, size_only=True, every_scene_light=False):
@@ -209,7 +241,7 @@ def _restore_light(light):
     if value is None:
         return False
     if light.type != value["type"] or (light.type == 'AREA' and light.shape != value["shape"]):
-        raise ValueError("light type or area shape changed; capture current sizes again")
+        raise ValueError(f"light type or area shape changed; {RECAPTURE_HINT}")
     if light.type == 'AREA':
         light.size = value["x"]
         if light.shape in {'RECTANGLE', 'ELLIPSE'}:
@@ -242,8 +274,77 @@ def _replace_active(settings, lights):
         settings.active_lights.add().light = light
 
 
+def _at_baseline(light, value):
+    if light.type == 'AREA':
+        sizes = [(light.size, value["x"])]
+        if light.shape in {'RECTANGLE', 'ELLIPSE'}:
+            sizes.append((light.size_y, value["y"]))
+    else:
+        sizes = [(light.shadow_soft_size, value["radius"])]
+    # Light sizes are single precision; baselines are stored as doubles.
+    return all(math.isclose(current, saved, rel_tol=1e-6) for current, saved in sizes)
+
+
+def _restore_baselines(scene, settings):
+    """Return controlled lights to their saved baselines, never capturing or isolating.
+
+    A baseline belongs to the datablock, so restoring shared data is correct
+    for every object that uses it; nothing has to be split. Lights without a
+    baseline are already original and are left alone. Returns the number of
+    resizable lights in scope, the number restored, skipped, errors, and the
+    in-scope datablocks that have a baseline.
+    """
+    types = _size_types(settings)
+    objects = [obj for obj in _object_scope(scene, settings) if obj.data.type in types]
+    in_scope = {}
+    for obj in objects:
+        if _baseline(obj.data) is not None:
+            in_scope.setdefault(_key(obj.data), obj.data)
+    # Previously controlled data that has left the scope goes back as well.
+    targets = dict(in_scope)
+    for item in settings.active_lights:
+        if item.light is not None:
+            targets.setdefault(_key(item.light), item.light)
+    restored = skipped = 0
+    errors = []
+    for light in targets.values():
+        value = _baseline(light)
+        if value is None:
+            continue
+        if light.type != value["type"] or (light.type == 'AREA' and light.shape != value["shape"]):
+            skipped += 1
+            errors.append(f"{light.name}: type or shape changed; {RECAPTURE_HINT}")
+            continue
+        if _at_baseline(light, value):
+            continue
+        if not _editable(light):
+            skipped += 1
+            errors.append(f"{light.name}: linked or read-only light")
+            continue
+        try:
+            _restore_light(light)
+            restored += 1
+        except _EXPECTED_ERRORS as exc:
+            skipped += 1
+            errors.append(f"{light.name}: baseline restore failed ({exc})")
+    return len(objects), restored, skipped, errors, list(in_scope.values())
+
+
 def _scale_scene(scene):
     settings = _settings(scene)
+    if settings.size_reduction == 0:
+        # At 0 stops the size path only recounts and restores baselines: it
+        # never captures a baseline or splits shared light data.
+        found, restored, skipped, errors, lights = _restore_baselines(scene, settings)
+        _replace_active(settings, lights)
+        if restored:
+            message = f"Restored {restored} light-source datablock{'s' if restored != 1 else ''} to baseline"
+        else:
+            message = f"Found {found} resizable light{'s' if found != 1 else ''}; nothing to change"
+        if skipped:
+            message += f"; {skipped} skipped"
+        _set_status(settings, message + ".", skipped, errors)
+        return
     lights, skipped, isolated, errors = _prepare_lights(scene, settings)
     targets = {_key(light) for light in lights}
     # Collection membership can change without a property callback. Restore any
@@ -268,7 +369,7 @@ def _scale_scene(scene):
                 value = _capture(light, settings.minimum_size)
             if value["type"] != light.type or (light.type == 'AREA' and value["shape"] != light.shape):
                 changed_shape += 1
-                errors.append(f"{light.name}: type or shape changed; capture current sizes again")
+                errors.append(f"{light.name}: type or shape changed; {RECAPTURE_HINT}")
                 active.append(light)
                 continue
             if light.type == 'AREA':
@@ -371,7 +472,7 @@ class ALSC_Settings(PropertyGroup):
             ('AREA', "Area", "Resize area emitter dimensions only"),
             ('POINT', "Point", "Resize point-light source radii only"),
             ('SPOT', "Spot", "Resize spot-light source radii only, preserving cone angle and blend"),
-            ('ALL3', "Area, Point, Spot", "Resize all three source types; sun lights are excluded"),
+            ('ALL3', "All", "Resize area, point and spot sources; sun lights are excluded"),
         ], default='AREA', update=_scope_update, options=set(),
         description="Choose which light sources to resize; shadow settings still affect every light type in their target scope. Changing this restores controlled sizes and resets reduction",
     )
@@ -380,7 +481,7 @@ class ALSC_Settings(PropertyGroup):
             ('ALL', "Entire Scene", "Include every light object in the current scene"),
             ('COLLECTIONS', "Collections", "Include the listed collections and all descendants"),
         ], default='ALL', update=_scope_update,
-        description="Choose the scene or collection scope for source sizing and targeted shadows; changing this restores controlled source sizes and resets reduction",
+        description="Choose the scene or collection scope for source sizing, Enable Eevee Shadows and Shadow Detail; changing this restores controlled source sizes and resets reduction",
     )
     collections: CollectionProperty(type=ALSC_CollectionItem)
     collection_index: IntProperty(default=0)
@@ -388,7 +489,7 @@ class ALSC_Settings(PropertyGroup):
     size_reduction: FloatProperty(
         name="Size Reduction", default=0.0, min=0.0, max=20.0, soft_max=8.0,
         update=_size_update, options=set(), precision=2,
-        description="Exponential reduction in stops: 1 halves the original area dimensions or point/spot radius, 2 makes them one-quarter; always calculated from saved baselines",
+        description="Exponential reduction in stops: 1 halves the original area dimensions or point/spot radius, 2 makes them one-quarter; always calculated from saved baselines. Moving it above 0 saves each light's current size as its baseline the first time",
     )
     minimum_size: FloatProperty(
         name="Minimum Size", default=0.00001, min=0.000001, max=1.0,
@@ -433,17 +534,21 @@ class ALSC_Settings(PropertyGroup):
             ('OFF', "Disable", "Disable shadow casting on every included light"),
         ], default='KEEP', options=set(),
     )
+    # Legacy: kept registered so saved files and scripts load, but ignored.
+    # Shadow Detail always applies to the Lights scope.
     shadow_scope: EnumProperty(
         name="Shadow Targets", items=[
             ('MATCH', "Target Scope", "Apply to every light type in Target Lights, regardless of the sizing filter"),
             ('ALL', "Entire Scene", "Apply to all light types in the scene, including lights outside the chosen collections"),
         ], default='MATCH', options=set(),
+        description="No longer used: Shadow Detail always applies to the Lights scope",
     )
     viewport_jitter: BoolProperty(
         name="Viewport Jitter", default=True, options=set(),
-        description="Also enable jittered shadows during viewport interaction; can noticeably slow navigation",
+        description="Part of the render preset, used by Apply Render Preset: also enable jittered shadows during viewport interaction; can noticeably slow navigation",
     )
-    last_status: StringProperty(default="Move the slider to capture baselines automatically.", options={'HIDDEN'})
+    # Empty until an operation runs; the panel then shows NO_STATUS (no instructions, R4).
+    last_status: StringProperty(default="", options={'HIDDEN'})
     last_errors: StringProperty(options={'HIDDEN'})
     last_skipped: IntProperty(default=0, options={'HIDDEN'})
     last_startup_status: StringProperty(options={'HIDDEN'})
@@ -485,9 +590,19 @@ class ALSC_OT_collection_remove(Operator):
 
 class ALSC_OT_capture(Operator):
     bl_idname = "alsc.capture_sizes"
-    bl_label = "Capture Current Sizes"
-    bl_description = "Use current area dimensions or point/spot radii as new saved baselines and set reduction to 0; replaces previous baselines for chosen light types in scope"
+    bl_label = "Set Baseline"
+    bl_description = "Use current area dimensions or point/spot radii as new saved baselines; replaces previous baselines for chosen light types in scope. Available only while Reduction is 0, so a reduced size never becomes the original"
     bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        settings = getattr(context.scene, SCENE_PROPERTY, None)
+        if settings is None:
+            return False
+        if settings.size_reduction != 0:
+            cls.poll_message_set("Set Reduction to 0 first")
+            return False
+        return True
 
     def execute(self, context):
         scene, settings = context.scene, _settings(context.scene)
@@ -523,7 +638,7 @@ class ALSC_OT_capture(Operator):
 
 class ALSC_OT_restore(Operator):
     bl_idname = "alsc.restore_sizes"
-    bl_label = "Restore Baseline"
+    bl_label = "Restore Sizes"
     bl_description = "Restore saved area dimensions and point/spot radii, then reset reduction to 0; also restores previously controlled lights removed from scope"
     bl_options = {'REGISTER', 'UNDO'}
 
@@ -532,26 +647,14 @@ class ALSC_OT_restore(Operator):
         pointer = _key(scene)
         _BUSY_SCENES.add(pointer)
         try:
-            lights, skipped, isolated, errors = _prepare_lights(scene, settings)
-            all_lights = {_key(light): light for light in lights}
-            for entry in settings.active_lights:
-                if entry.light is not None:
-                    all_lights[_key(entry.light)] = entry.light
-            restored = 0
-            for light in all_lights.values():
-                if not _editable(light):
-                    skipped += 1
-                    errors.append(f"{light.name}: read-only baseline could not be restored")
-                    continue
-                try:
-                    restored += int(_restore_light(light))
-                except _EXPECTED_ERRORS as exc:
-                    skipped += 1
-                    errors.append(f"{light.name}: baseline restore failed ({exc})")
+            # Restoring a baseline is right for every user of shared data, so
+            # nothing is captured or split here.
+            _, restored, skipped, errors, lights = _restore_baselines(scene, settings)
             settings.size_reduction = 0.0
             _replace_active(settings, lights)
-            suffix = f"; {isolated} shared data isolated" if isolated else ""
-            _set_status(settings, f"Restored {restored} light-source baselines{suffix}.", skipped, errors)
+            suffix = f"; {skipped} skipped" if skipped else ""
+            _set_status(settings, f"Restored {restored} light-source baseline{'s' if restored != 1 else ''}{suffix}.",
+                        skipped, errors)
             self.report({'WARNING'} if errors else {'INFO'}, settings.last_status)
         finally:
             _BUSY_SCENES.discard(pointer)
@@ -560,8 +663,8 @@ class ALSC_OT_restore(Operator):
 
 class ALSC_OT_apply_sizes(Operator):
     bl_idname = "alsc.refresh_sizes"
-    bl_label = "Refresh Scope"
-    bl_description = "Re-evaluate collection membership, restore excluded lights, and apply the current reduction to included lights"
+    bl_label = "Refresh Targets"
+    bl_description = "Re-evaluate collection membership, restore excluded lights, and apply the current reduction to included lights; at Reduction 0 it only recounts lights and returns changed sizes to their baselines, never capturing baselines or splitting shared light data"
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
@@ -670,16 +773,17 @@ def _rollback_shadow_preparation(settings, snapshot):
 
 class ALSC_OT_shadows(Operator):
     bl_idname = "alsc.apply_shadows"
-    bl_label = "Apply Shadow Settings"
-    bl_description = "Apply these shadow values to every light type in the chosen scope; shadow casting is preserved unless explicitly changed"
+    bl_label = "Apply Shadow Detail"
+    bl_description = "Apply these shadow values to every light type in the Lights scope; shadow casting is preserved unless Casting changes it. Eevee uses these values"
     bl_options = {'REGISTER', 'UNDO'}
 
+    # For scripts only; the panel always applies to the Lights scope.
     every_scene_light: BoolProperty(default=False, options={'SKIP_SAVE'})
 
     def execute(self, context):
         scene, settings = context.scene, _settings(context.scene)
-        every = self.every_scene_light or settings.shadow_scope == 'ALL'
-        _apply_scene_shadows(scene, settings, every=every)
+        # The legacy saved settings.shadow_scope is deliberately ignored.
+        _apply_scene_shadows(scene, settings, every=self.every_scene_light)
         self.report({'WARNING'} if settings.last_errors else {'INFO'}, settings.last_status)
         return {'FINISHED'}
 
@@ -687,7 +791,7 @@ class ALSC_OT_shadows(Operator):
 class ALSC_OT_enable_eevee_shadows(Operator):
     bl_idname = "alsc.enable_eevee_shadows"
     bl_label = "Enable Eevee Shadows"
-    bl_description = "Switch this scene to Eevee, enable scene shadows and shadow casting for every light type in Target Lights, and apply current shadow detail and jitter settings; other render settings are unchanged"
+    bl_description = "Switch this scene to Eevee, enable scene shadows and shadow casting for every light type in the Lights scope, and apply current shadow detail and jitter settings; other render settings are unchanged"
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
@@ -990,10 +1094,55 @@ def _restore_startup():
     return "Restored previous custom startup; backup retained." if original is not None else "Restored Blender's factory startup by removing the tool-created custom startup."
 
 
+def _refresh_startup_restore_available():
+    """Check the disk once for a tool-saved startup; a missing or unusable config folder means False.
+
+    Also remembers what a restore returns to ('factory' or the backup file name),
+    so the confirmation can say so without reading files.
+    """
+    global _STARTUP_RESTORE_AVAILABLE, _STARTUP_RESTORE_TARGET
+    _STARTUP_RESTORE_TARGET = ""
+    try:
+        receipt = _startup_paths()[2]
+        _STARTUP_RESTORE_AVAILABLE = bool(receipt.is_file())
+    except (OSError, ValueError):  # No usable configuration folder: nothing to restore.
+        _STARTUP_RESTORE_AVAILABLE = False
+    if _STARTUP_RESTORE_AVAILABLE:
+        try:
+            record = _read_startup_receipt(receipt.read_bytes())
+            _STARTUP_RESTORE_TARGET = 'factory' if record["previous"] == 'factory' else record["backup"]
+        except (OSError, ValueError):
+            pass  # Restore reports the problem; the confirmation stays general.
+    return _STARTUP_RESTORE_AVAILABLE
+
+
+def startup_restore_available() -> bool:
+    """Whether Restore Startup File has a restore point, from the cached flag (no disk access)."""
+    return _STARTUP_RESTORE_AVAILABLE
+
+
+def restore_startup_message():
+    """One-line confirmation naming what Restore Startup File returns to, from the cached state."""
+    if _STARTUP_RESTORE_TARGET == 'factory':
+        restores = "Future launches use Blender's factory startup."
+    elif _STARTUP_RESTORE_TARGET:
+        restores = f"Future launches use your earlier startup, backed up as {_STARTUP_RESTORE_TARGET}."
+    else:
+        restores = "Future launches use the startup from before the first save."
+    return f"{restores} This scene stays open; backups are kept."
+
+
+@bpy.app.handlers.persistent
+def _startup_load_post(*_args):
+    # Loading a file or factory settings can switch the application template,
+    # which has its own startup file.
+    _refresh_startup_restore_available()
+
+
 class ALSC_OT_scene_quality(Operator):
     bl_idname = "alsc.eevee_scene_quality"
-    bl_label = "Switch to Suggested Render Preset"
-    bl_description = "Apply suggested Eevee settings to this scene; previous settings are saved in the blend file and can be restored or undone; startup is unchanged"
+    bl_label = "Apply Render Preset"
+    bl_description = "Apply suggested Eevee settings to this scene (128 render samples, 4 shadow rays, 12 shadow steps, 2 GB shadow pool, 1 GB light-probe pool); previous settings are saved in the blend file and can be restored or undone; startup is unchanged"
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
@@ -1011,7 +1160,7 @@ class ALSC_OT_scene_quality(Operator):
 
 class ALSC_OT_restore_render(Operator):
     bl_idname = "alsc.restore_render_settings"
-    bl_label = "Restore Previous Render Settings"
+    bl_label = "Restore Render Settings"
     bl_description = "Restore only the render settings changed by the suggested preset, using the snapshot saved in this blend file"
     bl_options = {'REGISTER', 'UNDO'}
 
@@ -1034,27 +1183,19 @@ class ALSC_OT_restore_render(Operator):
 
 class ALSC_OT_save_startup(Operator):
     bl_idname = "alsc.save_suggested_startup"
-    bl_label = "Save Suggested Preset as Startup"
-    bl_description = "Apply the preset and save this file's scenes and objects as Blender startup, after backing up any existing custom startup; changes to startup are restored separately from Undo"
+    bl_label = "Save Startup File"
+    bl_description = (
+        "Apply the render preset, then save this whole file (scenes, objects and layout) as Blender's startup, "
+        "after backing up any existing custom startup into Blender's configuration folder. Undo does not "
+        "reverse the startup change; use Restore Startup File. Operation Details shows the latest backup"
+    )
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_props_dialog(self, width=600, confirm_text="Back Up and Save Startup")
-
-    def draw(self, context):
-        layout = self.layout
-        layout.label(text="This replaces Blender's startup file.", icon='ERROR')
-        layout.label(text="The entire current file becomes startup: scenes, objects and layout.")
-        layout.label(text="Any existing custom startup is backed up first.")
-        layout.label(text="Use Restore Previous Startup to reverse this disk change.")
-        layout.label(text="Scene Undo does not restore the startup file.")
-        try:
-            config, startup, _ = _startup_paths()
-            layout.label(text=f"Startup: {startup}")
-            if not startup.exists():
-                layout.label(text="No custom startup exists; restore will return to factory startup.")
-            layout.label(text=f"Backups are retained in: {config}")
-        except ValueError as exc:
-            layout.label(text=str(exc), icon='ERROR')
+        return context.window_manager.invoke_confirm(
+            self, event, title="Save Startup File?",
+            message="This whole file becomes Blender's startup. Any custom startup is backed up; Undo won't reverse this.",
+            confirm_text="Save", icon='WARNING',
+        )
 
     def execute(self, context):
         settings = _settings(context.scene)
@@ -1065,45 +1206,37 @@ class ALSC_OT_save_startup(Operator):
             _set_status(settings, "Startup was not saved; see operation details.", 1, [str(exc)])
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
+        finally:
+            _refresh_startup_restore_available()
         settings.last_startup_backup = backup
         settings.last_startup_status = (
             f"Saved suggested startup. Latest safety backup: {backup}"
             if backup else "Saved suggested startup. No custom startup existed; restore returns to factory startup."
         )
-        _set_status(settings, "Saved suggested startup; use Restore Previous Startup to reverse it.")
+        _set_status(settings, "Saved suggested startup; use Restore Startup File to reverse it.")
         self.report({'INFO'}, settings.last_startup_status)
         return {'FINISHED'}
 
 
 class ALSC_OT_restore_startup(Operator):
     bl_idname = "alsc.restore_previous_startup"
-    bl_label = "Restore Previous Startup"
-    bl_description = "Restore the startup from before the first tool save, or return to factory startup; repeated tool saves preserve this restore point; affects future launches, leaving the current scene open"
+    bl_label = "Restore Startup File"
+    bl_description = (
+        "Restore the startup from before the first Save Startup File, or return to factory startup; repeated "
+        "saves keep this restore point. Affects future launches only: the current scene and its render "
+        "settings stay as they are, backup files are kept, and a startup changed since that save is preserved"
+    )
 
     @classmethod
     def poll(cls, context):
-        try:
-            return _startup_paths()[2].is_file()
-        except ValueError:
-            return False
+        return startup_restore_available()
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_props_dialog(self, width=600, confirm_text="Restore Previous Startup")
-
-    def draw(self, context):
-        self.layout.label(text="Restore the startup that existed before the first tool save?")
-        self.layout.label(text="The current scene stays open; backup files are retained.")
-        self.layout.label(text="This changes future startups; restore current render settings separately.")
-        self.layout.label(text="A startup changed since that save will be preserved.")
-        try:
-            config, _, receipt = _startup_paths()
-            record = _read_startup_receipt(receipt.read_bytes())
-            if record.get("previous") == 'factory':
-                self.layout.label(text="Previous startup: Blender factory default (no custom file).")
-            else:
-                self.layout.label(text=f"Backup: {config / Path(record.get('backup', '')).name}")
-        except (OSError, ValueError) as exc:
-            self.layout.label(text=str(exc), icon='ERROR')
+        return context.window_manager.invoke_confirm(
+            self, event, title="Restore Startup File?",
+            message=restore_startup_message(),
+            confirm_text="Restore", icon='WARNING',
+        )
 
     def execute(self, context):
         settings = _settings(context.scene)
@@ -1114,6 +1247,8 @@ class ALSC_OT_restore_startup(Operator):
             _set_status(settings, "Startup could not be restored; see operation details.", 1, [str(exc)])
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
+        finally:
+            _refresh_startup_restore_available()
         settings.last_startup_status = message
         _set_status(settings, message)
         self.report({'INFO'}, message)
@@ -1130,7 +1265,7 @@ class ALSC_OT_details(Operator):
 
     def draw(self, context):
         settings = _settings(context.scene)
-        self.layout.label(text=settings.last_status)
+        self.layout.label(text=settings.last_status or NO_STATUS)
         if settings.last_errors:
             for line in settings.last_errors.splitlines():
                 self.layout.label(text=line, icon='ERROR')
@@ -1165,131 +1300,84 @@ class VIEW3D_PT_alsc_main(Panel):
     def poll(cls, context):
         return _sidebar.visible("area_light_shadow_control", context)
 
-    def draw(self, context):
-        layout, settings = self.layout, _settings(context.scene)
-        setup_layout(layout)
-        targets = section(layout, "Target Lights", icon='LIGHT', section_id="target_lights")
-        if targets is not None:
-            targets.prop(settings, "scope", text="Include")
-            if settings.scope == 'COLLECTIONS':
-                row = targets.row()
-                row.template_list("ALSC_UL_collections", "", settings, "collections", settings, "collection_index", rows=3)
-                column = row.column(align=True)
-                column.operator("alsc.collection_add", text="", icon='ADD')
-                column.operator("alsc.collection_remove", text="", icon='REMOVE')
-                if not any(item.collection is not None for item in settings.collections):
-                    targets.label(text="Choose a collection.", icon='ERROR')
-            objects = _object_scope(context.scene, settings)
-            targets.label(text=f"{len(objects)} lights in scope", icon='LIGHT')
-            enable = targets.column()
-            enable.enabled = bool(objects)
-            enable.scale_y = 1.25
-            enable.operator(
-                "alsc.enable_eevee_shadows",
-                text="Enable Eevee Shadows" if context.scene.render.engine == 'BLENDER_EEVEE' else "Use Eevee & Enable Shadows",
-                icon='LIGHT',
-            )
-            targets.operator("alsc.refresh_sizes", text="Refresh Targets", icon='FILE_REFRESH')
-        details_text = f"Details ({settings.last_skipped} skipped)" if settings.last_skipped else "Operation Details"
-        layout.operator("alsc.status_details", text=details_text,
-                        icon='ERROR' if settings.last_skipped or settings.last_errors else 'INFO')
-
-
-class VIEW3D_PT_alsc_sizes(Panel):
-    bl_label = "Source Size"
-    bl_idname = "VIEW3D_PT_alsc_sizes"
-    bl_parent_id = "VIEW3D_PT_alsc_main"
-    bl_space_type = 'VIEW_3D'
-    bl_region_type = 'UI'
-    bl_category = "Helix Tools"
-    bl_order = 10
+    def draw_header_preset(self, context):
+        tool_header(self.layout, docs="docs/usage.md#light-size-and-shadow-control", menu="ALSC_MT_more")
 
     def draw(self, context):
-        layout, settings = self.layout, _settings(context.scene)
+        layout, scene = self.layout, context.scene
+        settings = _settings(scene)
         setup_layout(layout)
-        title = {
-            'AREA': "Area Dimensions", 'POINT': "Point Radius",
-            'SPOT': "Spot Radius", 'ALL3': "Dimensions / Radii",
-        }[settings.size_light_types]
-        icon = {'AREA': 'LIGHT_AREA', 'POINT': 'LIGHT_POINT',
-                'SPOT': 'LIGHT_SPOT', 'ALL3': 'LIGHT'}[settings.size_light_types]
-        sizes = section(layout, title, icon=icon, section_id="source_size")
-        if sizes is not None:
-            sizes.prop(settings, "size_light_types")
-            sizes.prop(settings, "size_reduction", text="Reduction (Stops)", slider=True)
-            percentage = math.exp2(-float(settings.size_reduction)) * 100.0
-            sizes.label(text=f"Requested scale: {percentage:.3g}%")
-            sizes.prop(settings, "minimum_size")
-        baseline = section(layout, "Saved Sizes", icon='FILE_BLEND', section_id="saved_baseline")
-        if baseline is not None:
-            capture = baseline.column(align=True)
-            capture.enabled = any(obj.data.type in _size_types(settings)
-                                  for obj in _object_scope(context.scene, settings))
-            capture.operator("alsc.capture_sizes", text="Set Baseline", icon='IMPORT')
-            baseline.operator("alsc.restore_sizes", text="Restore Sizes", icon='LOOP_BACK')
+        lights, _ = _scope_counts(scene, settings)
+        row = layout.row(align=True)
+        row.use_property_split = False  # Expanded enum rows fill the row; the label stays beside them.
+        row.label(text="Lights")
+        row.prop(settings, "scope", text="Lights", expand=True)
+        row.label(text=f"{lights} light{'s' if lights != 1 else ''}")
+        if settings.scope == 'COLLECTIONS':
+            row = layout.row()
+            row.template_list("ALSC_UL_collections", "", settings, "collections", settings, "collection_index", rows=3)
+            column = row.column(align=True)
+            column.operator("alsc.collection_add", text="", icon='ADD')
+            column.operator("alsc.collection_remove", text="", icon='REMOVE')
+            if not any(item.collection is not None for item in settings.collections):
+                layout.label(text="Choose a collection.", icon='ERROR')
+        primary(layout, "alsc.enable_eevee_shadows", icon='LIGHT', enabled=bool(lights),
+                text=None if scene.render.engine == 'BLENDER_EEVEE' else "Use Eevee & Enable Shadows")
+        row = layout.row()
+        row.use_property_split = False
+        row.label(text="Size")
+        row.prop(settings, "size_light_types", text="Size", expand=True)
+        row = layout.row(align=True)
+        row.prop(settings, "size_reduction", text="Reduction", slider=True)
+        row.label(text=f"{math.exp2(-float(settings.size_reduction)) * 100.0:.3g}%")
+        layout.operator("alsc.restore_sizes", icon='LOOP_BACK')
+        status(layout, settings.last_status or NO_STATUS,
+               details="alsc.status_details" if settings.last_skipped or settings.last_errors else None)
 
-
-class VIEW3D_PT_alsc_shadows(Panel):
-    bl_label = "Eevee Shadows"
-    bl_idname = "VIEW3D_PT_alsc_shadows"
-    bl_parent_id = "VIEW3D_PT_alsc_main"
-    bl_space_type = 'VIEW_3D'
-    bl_region_type = 'UI'
-    bl_category = "Helix Tools"
-    bl_order = 20
-    bl_options = {'DEFAULT_CLOSED'}
-
-    def draw(self, context):
-        layout, settings = self.layout, _settings(context.scene)
-        setup_layout(layout)
-        shadows = section(layout, "Shadow Detail", icon='LIGHT', section_id="shadow_detail")
+        shadows = section(layout, "Shadow Detail", icon='LIGHT', package=_PACKAGE,
+                          section_id="shadow_detail", default_closed=True)
         if shadows is not None:
             shadows.prop(settings, "shadow_preset")
             shadows.prop(settings, "shadow_filter")
             shadows.prop(settings, "shadow_resolution")
             shadows.prop(settings, "absolute_resolution")
-            shadows.prop(settings, "shadow_jitter")
+            shadows.prop(settings, "shadow_jitter", text="Jitter")
             blur = shadows.column()
             blur.active = settings.shadow_jitter
             blur.prop(settings, "shadow_overblur")
-        apply = section(layout, "Apply Shadows", icon='CHECKMARK', section_id="apply_shadows")
-        if apply is not None:
-            apply.prop(settings, "shadow_scope", text="Targets")
-            apply.prop(settings, "shadow_casting", text="Casting")
-            every = settings.shadow_scope == 'ALL' or settings.scope == 'ALL'
-            action = apply.column()
-            action.enabled = bool(_object_scope(context.scene, settings, every_scene_light=every))
-            action.operator("alsc.apply_shadows", text="Apply to Scene Lights" if every else "Apply to Collection Lights", icon='CHECKMARK')
-            if context.scene.render.engine != 'BLENDER_EEVEE':
-                apply.label(text="Used by Eevee.", icon='INFO')
+            shadows.prop(settings, "shadow_casting", text="Casting")
+            action = shadows.column()
+            action.enabled = bool(lights)
+            action.operator("alsc.apply_shadows", icon='CHECKMARK')
+
+        preset = section(layout, "Render Preset", icon='SCENE', package=_PACKAGE,
+                         section_id="scene_quality", default_closed=True)
+        if preset is not None:
+            preset.prop(settings, "viewport_jitter")
+            preset.operator("alsc.eevee_scene_quality", icon='SCENE')
+            preset.operator("alsc.restore_render_settings", icon='LOOP_BACK')
+            preset.label(text="Startup File")
+            row = preset.row(align=True)
+            row.operator("alsc.save_suggested_startup", icon='FILE_TICK')
+            row.operator("alsc.restore_previous_startup", icon='LOOP_BACK')
 
 
-class VIEW3D_PT_alsc_scene(Panel):
-    bl_label = "Render & Startup"
-    bl_idname = "VIEW3D_PT_alsc_scene"
-    bl_parent_id = "VIEW3D_PT_alsc_main"
-    bl_space_type = 'VIEW_3D'
-    bl_region_type = 'UI'
-    bl_category = "Helix Tools"
-    bl_order = 30
-    bl_options = {'DEFAULT_CLOSED'}
+class ALSC_MT_more(Menu):
+    """Rare and maintenance actions, opened from the Light Control header."""
+    bl_idname = "ALSC_MT_more"
+    bl_label = "More"
 
     def draw(self, context):
-        layout, settings = self.layout, _settings(context.scene)
-        setup_layout(layout)
-        quality = section(layout, "Eevee Render Preset", icon='SCENE', section_id="scene_quality")
-        if quality is not None:
-            quality.label(text="128 samples; 4 rays; 12 steps")
-            quality.label(text="2 GB shadows; 1 GB probes")
-            quality.prop(settings, "viewport_jitter")
-            quality.operator("alsc.eevee_scene_quality", icon='SCENE')
-            quality.operator("alsc.restore_render_settings", text="Restore Render Settings", icon='LOOP_BACK')
-            quality.label(text="Reversible: Restore or Undo.", icon='INFO')
-        startup = section(layout, "Blender Startup", icon='FILE_BLEND', section_id="startup", default_closed=True)
-        if startup is not None:
-            startup.label(text="Saves scene + layout.")
-            startup.operator("alsc.save_suggested_startup", text="Back Up & Save Startup", icon='FILE_TICK')
-            startup.operator("alsc.restore_previous_startup", text="Restore Startup", icon='LOOP_BACK')
+        layout = self.layout
+        settings = _settings(context.scene)
+        _, resizable = _scope_counts(context.scene, settings)
+        capture = layout.column()
+        capture.enabled = bool(resizable)
+        capture.operator("alsc.capture_sizes", icon='IMPORT')
+        layout.operator("alsc.refresh_sizes", icon='FILE_REFRESH')
+        layout.prop(settings, "minimum_size")
+        layout.separator()
+        layout.operator("alsc.status_details", icon='INFO')
 
 
 CLASSES = (
@@ -1297,9 +1385,8 @@ CLASSES = (
     ALSC_OT_collection_add, ALSC_OT_collection_remove, ALSC_OT_capture,
     ALSC_OT_restore, ALSC_OT_apply_sizes, ALSC_OT_shadows, ALSC_OT_enable_eevee_shadows,
     ALSC_OT_scene_quality, ALSC_OT_restore_render, ALSC_OT_save_startup,
-    ALSC_OT_restore_startup, ALSC_OT_details, ALSC_UL_collections,
-    VIEW3D_PT_alsc_main, VIEW3D_PT_alsc_sizes, VIEW3D_PT_alsc_shadows,
-    VIEW3D_PT_alsc_scene,
+    ALSC_OT_restore_startup, ALSC_OT_details, ALSC_UL_collections, ALSC_MT_more,
+    VIEW3D_PT_alsc_main,
 )
 
 
@@ -1317,7 +1404,7 @@ def register():
     # raising an error. Check canonical RNA identifiers before registering any
     # class, including a foreign operator whose Python class name is different.
     for cls in CLASSES:
-        base = next(base for base in (Operator, Panel, PropertyGroup, UIList)
+        base = next(base for base in (Operator, Panel, Menu, PropertyGroup, UIList)
                     if issubclass(cls, base))
         if base is Operator:
             namespace, name = cls.bl_idname.split('.')
@@ -1329,6 +1416,8 @@ def register():
                 f"Another add-on already registers {identifier}. "
                 "Disable the conflicting or older copy before enabling this add-on."
             )
+    # Before anything is registered, so an unexpected error leaves nothing behind.
+    _refresh_startup_restore_available()
     registered = []
     try:
         _UPDATER.register()
@@ -1350,12 +1439,17 @@ def register():
                 _UPDATER_REGISTERED = False
             _sidebar.release(_SIDEBAR_OWNER)
         raise
+    # Only after a complete registration.
+    if _startup_load_post not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(_startup_load_post)
 
 
 def unregister():
     # Deliberately keep emitter dimensions and saved ID-property baselines.
     # Removing an add-on should not unexpectedly alter a user's lighting.
     global _SCENE_PROPERTY_OWNED, _UPDATER_REGISTERED
+    while _startup_load_post in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_startup_load_post)
     if _UPDATER_REGISTERED:
         _UPDATER.unregister()
         _UPDATER_REGISTERED = False

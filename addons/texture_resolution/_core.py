@@ -57,7 +57,7 @@ def _image_available(image):
     if image.source == "FILE" and not image.packed_file and not image.packed_files:
         filename = bpy.path.abspath(image.filepath, library=image.library)
         if not filename or not Path(filename).is_file():
-            return False, "Image file is missing; restore it or rerun Setup and Run"
+            return False, "Image file is missing; restore it or run Create Half-Size Copies again"
     return supported_image(image)
 
 
@@ -285,7 +285,7 @@ def switch_scene(context, mode):
             continue
         if mode == "HALF" and tuple(target.size) != tuple(max(1, side // 2) for side in source.size):
             result.failed += 1
-            result.details.append(f"{source.name}: source dimensions changed; rerun Setup and Run")
+            result.details.append(f"{source.name}: source dimensions changed; run Create Half-Size Copies again")
             continue
         changed, errors = _replace(allowed, target, result, source)
         if errors:

@@ -2,8 +2,7 @@
 
 For **Blender 5.2.2 LTS**. Start with the shorter
 [README quickstart](README.md#quickstart), then use this guide while checking
-your own hair and garment fit. The panel's **Quick Guide** also gives a short
-reminder without leaving Blender.
+your own hair and garment fit.
 
 ## 1. Choose the hair and garments
 
@@ -67,7 +66,7 @@ and rotate around the garment edge. Confirm:
 **Auto** decides the root separately for each strand. It prefers the endpoint
 nearer the hair's assigned attachment surface; otherwise it prefers the
 thicker endpoint. If neither distinguishes the endpoints, it uses the first
-stored point. Expand **Advanced** to see the root summary from
+stored point. Expand **Options** to see the root summary from
 the last build and how many decisions used each method.
 
 Auto is a starting point, not a guarantee that every authored strand has
@@ -121,20 +120,20 @@ or radii, root direction, garment list, or **Extra clearance**. The status
 also tells you when a setup needs a rebuild. A stale or unsupported setup
 shows the intact source, including when Hide is selected.
 
-Extra clearance is in **Advanced**. Leave it at its default
+Extra clearance is in **Options**. Leave it at its default
 for the first check. Increasing it causes contact to be detected slightly
 earlier; rebuild and inspect the boundary after a change. Its distance uses world-space
 Blender units. The default `0.00002` is 0.02 mm when one Blender unit represents
 one meter.
 
-**Check Saved Inputs** in **Maintenance** checks whether saved
+**Check Saved Inputs** in the **⋯** menu checks whether saved
 inputs and references still match. It does not calculate fresh physical
 clearance for a changed pose. Use Rebuild Hair Trim after changing the physical fit.
 
 ## 7. Restore, save, or upgrade
 
 Use **Show Original** for a temporary viewport comparison. Use **Remove
-Setup** in **Maintenance** to remove the owned modifier, cached attributes,
+Setup** in the **⋯** menu (it asks first) to remove the owned modifier, cached attributes,
 and settings and restore the authored groom. Build, rebuild, preview changes,
 and removal support Blender Undo/Redo; use **Edit → Undo / Redo** while
 checking the result.
@@ -144,7 +143,7 @@ Test the independent viewport and render garment switches before accepting
 the scene. Do not manually edit generated node groups or cached attributes.
 
 When upgrading, disable the older add-on copy before installing
-`hair_contact_culler-0.2.1.zip`. Compatible unchanged 0.2 setups retain their
+`hair_contact_culler-0.6.0.zip`. Compatible unchanged 0.2 setups retain their
 saved contacts and do not require a rebuild just for this UI update. Older
 0.1 caches request a rebuild and show the intact source. Rebuild those
 existing setups in a test copy to create the root-to-tip result.

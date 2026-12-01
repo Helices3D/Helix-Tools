@@ -1,10 +1,12 @@
 """Exercise the generated full-suite ZIP and switching from standalone tools."""
 
+import ast
 import importlib
 import json
 from pathlib import Path
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest import mock
 
@@ -18,6 +20,13 @@ from check_release_install import enable_extension, installed_release_repository
 from _hair_fixtures import evaluated_data, make_garment, make_hair, select_objects
 from test_integration import (PROPERTY_OWNERS, PUBLIC_OPERATORS, UPDATE_OPERATORS,
                               _module_classes, _properties, _assert_update_timers_stopped)
+
+EXPECTED_VERSIONS = {
+    "jump_by_time": "2.4.0", "smart_empty": "2.4.0", "camera_timeline_culler": "2.4.0",
+    "area_light_shadow_control": "1.6.0", "hair_contact_culler": "0.6.0",
+    "cloth_cache_manager": "1.7.0", "texture_resolution": "1.2.0",
+}
+EXPECTED_SUITE_VERSION = "1.6.0"
 
 BUNDLE_UPDATE_OPERATORS = ("helix_updates.check_helix_tools", "helix_updates.cancel_helix_tools")
 
@@ -127,6 +136,22 @@ class FullSuiteTests(unittest.TestCase):
             namespace, name = identifier.split(".", 1)
             with self.assertRaises(KeyError, msg=identifier):
                 getattr(getattr(bpy.ops, namespace), name).get_rna_type()
+
+    def test_manifest_and_bl_info_versions_agree(self):
+        self.assertEqual(set(EXPECTED_VERSIONS), set(PACKAGES))
+        for module in self.standalones:
+            name = module.__name__
+            with self.subTest(package=name):
+                manifest = tomllib.loads((ROOT / "addons" / name / "blender_manifest.toml").read_text())
+                self.assertEqual(manifest["version"], ".".join(map(str, module.bl_info["version"])))
+                self.assertEqual(manifest["version"], EXPECTED_VERSIONS[name])
+        with self.subTest(package=BUNDLE_ID):
+            manifest = tomllib.loads((ROOT / "suite" / BUNDLE_ID / "blender_manifest.toml").read_text())
+            source = ast.parse((ROOT / "suite" / BUNDLE_ID / "__init__.py").read_text())
+            bl_info = next(ast.literal_eval(node.value) for node in source.body
+                           if isinstance(node, ast.Assign) and node.targets[0].id == "bl_info")
+            self.assertEqual(manifest["version"], ".".join(map(str, bl_info["version"])))
+            self.assertEqual(manifest["version"], EXPECTED_SUITE_VERSION)
 
     def test_installed_suite_enables_all_tools_and_cleans_repeated_native_cycles(self):
         self.assertEqual(self.bundle.MODULE_NAMES, PACKAGES)

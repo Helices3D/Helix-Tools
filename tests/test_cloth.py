@@ -356,6 +356,24 @@ class ClothCacheTests(unittest.TestCase):
         self.assertEqual((result.processed, result.unchanged, result.failed), (0, 1, 0))
         self.assertEqual(self.state(), before)
 
+    def test_summary_omits_zero_counts_other_than_processed(self):
+        self.assertEqual(addon.summary(2, 1, 3, 0), "Baked 2 · 1 unchanged · 3 skipped")
+        self.assertEqual(addon.summary(0, 0, 0, 0), "Baked 0")
+        self.assertEqual(addon.summary(1, 0, 0, 2, verb="Reset"), "Reset 1 · 2 failed")
+
+    def test_batch_action_reports_exactly_once_with_a_warning_and_capped_items(self):
+        for index in range(5):
+            self.cloth()  # unsimulated: each cache is skipped (no cached frames)
+        reporter = SimpleNamespace(report=mock.Mock())
+        self.assertEqual(addon._report_batch(reporter, bpy.context, 'BAKE'), {'CANCELLED'})
+        self.assertEqual(reporter.report.call_count, 1)
+        level, message = reporter.report.call_args.args
+        self.assertEqual(level, {"WARNING"})
+        lines = message.split("\n")
+        self.assertEqual(lines[0], "Baked 0 · 5 skipped")
+        self.assertEqual(len(lines), 5)
+        self.assertEqual(lines[-1], "+2 more")
+
     def test_empty_cache_is_never_reported_as_a_successful_bake(self):
         _, (modifier,) = self.cloth()
         self.assertEqual(addon.cached_frame_count(modifier.point_cache), 0)
@@ -449,8 +467,7 @@ class ClothCacheTests(unittest.TestCase):
         self.assertEqual(reporter.report.call_count, 1)
         severity, message = reporter.report.call_args.args
         self.assertEqual(severity, {'INFO'})
-        self.assertIn("Reset 1 cloth caches", message)
-        self.assertIn("0 failed", message)
+        self.assertEqual(message, "Reset 1")
 
     def test_reset_of_disk_cache_at_start_accepts_the_immediately_empty_cache(self):
         for baked in (False, True):
@@ -732,7 +749,8 @@ class ClothCacheTests(unittest.TestCase):
         self.assertEqual(self.state(), before)
         messages = [call.args[1] for call in reporter.report.call_args_list]
         self.assertTrue(any("Blender did not free this bake" in text for text in messages), messages)
-        self.assertTrue(any("0 cloth caches" in text and "1 failed" in text for text in messages), messages)
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("Reset 0 · 1 failed", messages[0])
 
     def test_reset_still_fails_if_old_unbaked_frames_remain_valid(self):
         obj, (modifier,) = self.cloth()

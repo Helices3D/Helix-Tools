@@ -17,6 +17,8 @@ from types import ModuleType
 import bpy
 from bpy.props import BoolProperty, PointerProperty
 
+from . import scene_cache, ui
+
 
 RUNTIME_KEY = "_helix_tools_sidebar_runtime_v1"
 ROOT_PANEL_ID = "HELIX_TOOLS_PT_main"
@@ -180,7 +182,6 @@ def _make_classes():
         bl_space_type = 'VIEW_3D'
         bl_region_type = 'UI'
         bl_category = "Helix Tools"
-        bl_options = {'DEFAULT_CLOSED'}
         bl_order = 0
 
         @classmethod
@@ -189,6 +190,7 @@ def _make_classes():
 
         def draw_header_preset(self, context):
             self.layout.popover(panel=SELECTOR_PANEL_ID, text="", icon='FILTER')
+            ui.tool_header(self.layout, docs="README.md")
 
         def draw(self, context):
             state = runtime()
@@ -298,6 +300,12 @@ def acquire(tool_id, owner_token):
         raise RuntimeError("Another copy of this Helix sidebar tool is already enabled")
     if not state.owners:
         _register_shared(state)
+        try:
+            scene_cache.install()
+        except Exception:
+            scene_cache.uninstall()
+            _unregister_shared(state)
+            raise
     elif (len(state.registered_classes) != 3
           or any(_registered_class(cls) is not cls for cls in state.classes)
           or bpy.types.WindowManager.__dict__.get(SETTINGS_PROPERTY) is not state.owned_property):
@@ -312,4 +320,5 @@ def release(owner_token):
         return
     if len(state.owners) == 1:
         _unregister_shared(state)
+        scene_cache.uninstall()
     del state.owners[owner_token]

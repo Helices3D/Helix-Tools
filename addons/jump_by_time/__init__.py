@@ -9,8 +9,10 @@ import bpy
 from bpy.app.handlers import persistent
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
-from ._ui import section, setup_layout
+from ._updates.ui import primary, section, setup_layout, status, tool_header
 from ._updates import create_updater, sidebar as _sidebar
+
+_PACKAGE = __package__.rsplit(".", 1)[-1]
 
 
 _UPDATER = create_updater(__package__, __file__)
@@ -20,7 +22,7 @@ _SIDEBAR_OWNER = object()
 bl_info = {
     "name": "Jump By Time",
     "author": "ChatGPT, Helices3D",
-    "version": (2, 3, 0),
+    "version": (2, 4, 0),
     "blender": (5, 2, 2),
     "location": "3D View > Sidebar > Helix Tools",
     "description": "Map external dialogue timestamps to scene frames with an adjustable start offset",
@@ -115,6 +117,57 @@ def resolve_target(scene, target):
     return target
 
 
+def _evaluate(scene):
+    """Return (requested, result, error); error is the specific message when invalid."""
+    requested = result = None
+    try:
+        requested = target_frame(scene)
+        result = resolve_target(scene, requested)
+    except (ValueError, OverflowError) as error:
+        return requested, None, str(error)
+    return requested, result, None
+
+
+def status_line(scene):
+    """Return the main-area status text and icon for the current inputs."""
+    requested, result, error = _evaluate(scene)
+    if error is not None:
+        if requested is not None and scene.jbt_range_policy == "REJECT" \
+                and not scene.frame_start <= requested <= scene.frame_end:
+            return (f"Frame {requested} is outside the playback range "
+                    f"({scene.frame_start}\u2013{scene.frame_end}); jump cancelled"), "ERROR"
+        return error, "ERROR"
+    if requested != result:
+        return f"\u2192 Frame {result} (clamped from {requested})", "NONE"
+    if not scene.frame_start <= result <= scene.frame_end:
+        return f"\u2192 Frame {result} (outside playback range)", "INFO"
+    return f"\u2192 Frame {result}", "NONE"
+
+
+def current_time_line(scene):
+    """Reverse lookup for the Options section: the external time at the current frame.
+
+    For example ``Frame 1905 = 00:01:02.500 · 30 fps``. Returns None when the frame
+    rate is unusable; the main status line already names that problem.
+    """
+    try:
+        fps = selected_fps(scene)
+        elapsed = format_timestamp((scene.frame_current - scene.jbt_offset) / fps)
+    except (ValueError, OverflowError, ZeroDivisionError):
+        return None
+    return f"Frame {scene.frame_current} = {elapsed} · {fps:.6g} fps"
+
+
+def _jump_on_edit(scene, context):
+    """Jump when a time input is edited in a 3D Viewport; scripts, drivers and file loads never move the playhead."""
+    area = getattr(context, "area", None)
+    if area is None or getattr(area, "type", None) != "VIEW_3D":
+        return
+    _requested, result, error = _evaluate(scene)
+    if error is None:
+        scene.frame_set(result)
+
+
 def _init_props():
     scene = bpy.types.Scene
     scene.jbt_offset = IntProperty(
@@ -124,12 +177,12 @@ def _init_props():
     )
     scene.jbt_seconds = IntProperty(
         name="Seconds", description="Whole elapsed seconds from the external segment's start",
-        default=0, min=0, max=999999,
+        default=0, min=0, max=999999, update=_jump_on_edit,
     )
     scene.jbt_frames = IntProperty(
         name="Additional Frames",
         description="Additional frames after the seconds value; values larger than one second are allowed",
-        default=0, min=0, max=999999,
+        default=0, min=0, max=999999, update=_jump_on_edit,
     )
     scene.jbt_use_scene_fps = BoolProperty(
         name="Use Scene Frame Rate",
@@ -144,14 +197,15 @@ def _init_props():
     scene.jbt_input_mode = EnumProperty(
         name="Input Format",
         items=(
-            ("SECONDS_FRAMES", "Seconds + Frames", "Elapsed whole seconds plus additional frames"),
-            ("TIMESTAMP", "Elapsed Timestamp", "Elapsed seconds as SS.mmm, MM:SS.mmm, or HH:MM:SS.mmm"),
+            ("SECONDS_FRAMES", "Sec + Frames", "Seconds plus extra frames: elapsed whole seconds plus additional frames"),
+            ("TIMESTAMP", "Timestamp", "Elapsed timestamp: elapsed seconds as SS.mmm, MM:SS.mmm, or HH:MM:SS.mmm"),
         ),
         default="SECONDS_FRAMES",
     )
     scene.jbt_timestamp = StringProperty(
         name="Timestamp", default="00:00:00.000",
         description="Elapsed SS.mmm, MM:SS.mmm, or HH:MM:SS.mmm; optional minus sign. Not SMPTE or drop-frame timecode",
+        update=_jump_on_edit,
     )
     scene.jbt_range_policy = EnumProperty(
         name="Outside Playback Range",
@@ -208,7 +262,7 @@ class JBT_OT_jump(bpy.types.Operator):
     bl_idname = "jbt.jump_to_time"
     bl_label = "Jump to Time"
     bl_description = "Jump to the entered external time using the saved frame offset and frame rate"
-    bl_options = {"REGISTER", "UNDO"}
+    bl_options = {"REGISTER"}
 
     @classmethod
     def description(cls, context, properties):
@@ -242,7 +296,7 @@ class JBT_OT_jump(bpy.types.Operator):
 class JBT_OT_align_offset(bpy.types.Operator):
     """Make the entered external time correspond to the current Blender frame"""
     bl_idname = "jbt.align_offset"
-    bl_label = "Align Time to Current Frame"
+    bl_label = "Align to Current Frame"
     bl_description = "Adjust the starting offset so the entered external time matches the current Blender frame"
     bl_options = {"REGISTER", "UNDO"}
 
@@ -276,60 +330,40 @@ class JBT_PT_panel(bpy.types.Panel):
     def poll(cls, context):
         return _sidebar.visible("jump_by_time", context)
 
+    def draw_header_preset(self, context):
+        tool_header(self.layout, docs="docs/usage.md#jump-by-time")
+
     def draw(self, context):
         layout = self.layout
         setup_layout(layout)
         scene = context.scene
-        valid, requested, result, error = True, None, None, None
-        try:
-            requested = target_frame(scene)
-            result = resolve_target(scene, requested)
-        except (ValueError, OverflowError) as exc:
-            valid, error = False, str(exc)
+        _requested, _result, error = _evaluate(scene)
 
-        timing = section(layout, "External Time", icon="TIME", section_id="external_time")
-        if timing is not None:
-            timing.prop(scene, "jbt_input_mode", text="Format")
-            if scene.jbt_input_mode == "TIMESTAMP":
-                timing.prop(scene, "jbt_timestamp")
-            else:
-                timing.prop(scene, "jbt_seconds")
-                timing.prop(scene, "jbt_frames", text="Extra Frames")
-            timing.prop(scene, "jbt_offset", text="Start Frame")
-            if valid:
-                timing.label(text=f"Target frame: {result}", icon="TIME")
-                if requested != result:
-                    timing.label(text=f"Clamped from frame {requested}", icon="INFO")
-                elif not scene.frame_start <= requested <= scene.frame_end:
-                    timing.label(text="Outside playback range", icon="INFO")
-            else:
-                timing.label(text="Invalid time input" if requested is None else "Target frame is not allowed", icon="ERROR")
-            action = timing.column()
-            action.enabled = valid
-            action.scale_y = 1.25
-            action.operator(JBT_OT_jump.bl_idname, icon="PLAY")
+        row = layout.row()
+        row.use_property_split = False  # Expanded enum rows fill the row; the label stays beside them.
+        row.label(text="Format")
+        row.prop(scene, "jbt_input_mode", text="Format", expand=True)
+        if scene.jbt_input_mode == "TIMESTAMP":
+            layout.prop(scene, "jbt_timestamp")
+        else:
+            layout.prop(scene, "jbt_seconds")
+            layout.prop(scene, "jbt_frames", text="Extra Frames")
+        row = layout.row(align=True)
+        row.prop(scene, "jbt_offset", text="Start Frame")
+        row.operator(JBT_OT_align_offset.bl_idname, text="", icon="EYEDROPPER")
+        primary(layout, JBT_OT_jump.bl_idname, icon="PLAY", enabled=error is None)
+        text, icon = status_line(scene)
+        status(layout, text, icon=icon)
 
-        mapping = section(layout, "Timeline Mapping", icon="TRACKING", section_id="timeline_mapping", default_closed=True)
-        if mapping is not None:
-            mapping.operator(JBT_OT_align_offset.bl_idname, text="Align to Current Frame", icon="TRACKING")
-            mapping.prop(scene, "jbt_use_scene_fps", text="Scene Frame Rate")
+        options = section(layout, "Options", icon="PREFERENCES", package=_PACKAGE, section_id="timeline_mapping", default_closed=True)
+        if options is not None:
+            options.prop(scene, "jbt_use_scene_fps", text="Scene Frame Rate")
             if not scene.jbt_use_scene_fps:
-                mapping.prop(scene, "jbt_fps_override", text="Frame Rate")
-            mapping.label(text=f"Using {selected_fps(scene):.6g} fps", icon="TIME")
-            mapping.prop(scene, "jbt_range_policy", text="Outside Range")
-
-        preview = section(layout, "Jump Preview", icon="INFO", section_id="jump_preview", default_closed=True)
-        if preview is not None:
-            if valid:
-                preview.label(text=f"Target frame: {result}", icon="TIME")
-                if requested != result:
-                    preview.label(text=f"Requested: {requested} (clamped)", icon="INFO")
-                elif not scene.frame_start <= requested <= scene.frame_end:
-                    preview.label(text="Outside range: allowed", icon="INFO")
-            else:
-                preview.label(text=error, icon="ERROR")
-            preview.label(text=f"Current frame: {scene.frame_current}")
-            preview.label(text=f"Elapsed: {format_timestamp((scene.frame_current - scene.jbt_offset) / selected_fps(scene))}")
+                options.prop(scene, "jbt_fps_override", text="Frame Rate")
+            options.prop(scene, "jbt_range_policy", text="Outside Range")
+            current = current_time_line(scene)
+            if current:
+                options.label(text=current, icon="TIME")
 
 
 classes = (JBT_OT_jump, JBT_OT_align_offset, JBT_PT_panel)

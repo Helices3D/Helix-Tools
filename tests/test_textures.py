@@ -650,6 +650,26 @@ class TextureResolutionTests(unittest.TestCase):
                     "original_ram", "half_ram", "current_ram",
                     "original_vram", "half_vram", "current_vram")))
 
+    def test_progress_shows_count_and_name(self):
+        addon._PROGRESS[self.scene.as_pointer()] = (3, 14, "wood_albedo")
+        self.addCleanup(addon._PROGRESS.clear)
+        self.assertEqual(addon.progress_text(self.scene), "Preparing 3 of 14: wood_albedo (Esc to stop)")
+        addon._PROGRESS.clear()
+        self.assertIsNone(addon.progress_text(self.scene))
+
+    def test_memory_line(self):
+        gib = 2 ** 30
+        snapshot = {"available": True, "original_vram": int(3.1 * gib), "half_vram": int(0.8 * gib), "count": 14}
+        self.assertEqual(addon.memory_line(snapshot), "14 textures · est. VRAM 3.1 GB → 0.8 GB")
+        self.assertEqual(addon.memory_line({"available": False}), "Statistics not available")
+        # A single 4K RGBA8 texture with its mip chain stays readable in MB.
+        full = addon._core._estimate_dimensions(4096, 4096, 4, False, True).vram_bytes
+        half = addon._core._estimate_dimensions(2048, 2048, 4, False, True).vram_bytes
+        snapshot = {"available": True, "original_vram": full, "half_vram": half, "count": 1}
+        self.assertEqual(addon.memory_line(snapshot), "1 texture · est. VRAM 85.3 MB → 21.3 MB")
+        snapshot = {"available": True, "original_vram": gib, "half_vram": gib // 4, "count": 3}
+        self.assertEqual(addon.memory_line(snapshot), "3 textures · est. VRAM 1.0 GB → 0.2 GB")
+
     def test_memory_estimates_skip_scene_scans_when_no_images_are_tracked(self):
         from texture_resolution import _core
 

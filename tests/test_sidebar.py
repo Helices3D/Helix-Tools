@@ -5,6 +5,7 @@ models only UI construction; native interactive redraw is checked separately.
 """
 
 import importlib
+import json
 import tempfile
 import sys
 from pathlib import Path
@@ -24,6 +25,31 @@ MODULE_NAMES = (
     "area_light_shadow_control", "hair_contact_culler", "cloth_cache_manager", "texture_resolution",
 )
 
+# Buttons whose visible text legitimately differs from the operator label
+# (state-dependent toggles).
+TOGGLE_TEXT_ALLOWLIST = {
+    ("alsc.enable_eevee_shadows", "Use Eevee & Enable Shadows"),
+    ("object.camera_cull_toggle", "Show Full Scene"),
+    ("object.camera_cull_toggle", "Show Culled Scene"),
+    ("cloth_manager.set_included", "Check All"),
+    ("cloth_manager.set_included", "Uncheck All"),
+    ("helix.hair_cull_build", "Build Hair Trim"),
+    ("helix.hair_cull_build", "Rebuild Hair Trim"),
+    ("helix_textures.switch_resolution", "Original"),
+    ("helix_textures.switch_resolution", "Half Resolution"),
+    ("object.smart_empty_rig_visibility", "Hide"),
+    ("object.smart_empty_rig_visibility", "Restore"),
+}
+
+
+def _operator_label(identifier):
+    namespace, name = identifier.split(".", 1)
+    cls = bpy.types.Operator.bl_rna_get_subclass_py(f"{namespace.upper()}_OT_{name}", None)
+    if cls is not None:
+        return cls.bl_label
+    return getattr(getattr(bpy.ops, namespace), name).get_rna_type().name
+
+
 # These are user-facing controls available before the UI refresh (5162883).
 # Their placement and wording may change, but each capability must remain
 # accessible by opening its section in the appropriate scene/context.
@@ -35,18 +61,18 @@ BASELINE_CONTROLS = {
     ),
     "smart_empty": (
         {"bone_point", "display_type", "empty_size", "name_suffix", "show_name",
-         "show_in_front", "use_local_orientation", "rig", "list_scope"},
+         "show_in_front", "rig"},
         {"object.add_smart_empty_baked", "object.smart_empty_use_active_rig",
          "object.smart_empty_rig_visibility", "object.smart_empty_select"},
     ),
     "camera_timeline_culler": (
-        {"scope", "tolerance", "substeps"},
+        {"tolerance", "substeps"},
         {"object.camera_cull_timeline", "object.camera_cull_toggle", "object.camera_cull_restore"},
     ),
     "area_light_shadow_control": (
         {"scope", "collection", "size_light_types", "size_reduction", "minimum_size",
          "shadow_preset", "shadow_filter", "shadow_resolution", "absolute_resolution",
-         "shadow_jitter", "shadow_overblur", "shadow_scope", "shadow_casting", "viewport_jitter"},
+         "shadow_jitter", "shadow_overblur", "shadow_casting", "viewport_jitter"},
         {"alsc.collection_add", "alsc.collection_remove", "alsc.enable_eevee_shadows",
          "alsc.refresh_sizes", "alsc.status_details", "alsc.capture_sizes", "alsc.restore_sizes",
          "alsc.apply_shadows", "alsc.eevee_scene_quality", "alsc.restore_render_settings",
@@ -54,12 +80,12 @@ BASELINE_CONTROLS = {
     ),
     "hair_contact_culler": (
         {"viewport", "render", "root_mode", "preview_original", "mode", "low_percent", "allowance"},
-        {"helix.hair_cull_help", "helix.hair_cull_build", "helix.hair_cull_remove_item",
+        {"helix.hair_cull_build", "helix.hair_cull_remove_item",
          "helix.hair_cull_add_items", "helix.hair_cull_validate", "helix.hair_cull_remove"},
     ),
     "cloth_cache_manager": (
-        {"cloth_tool_selected", "show_viewport", "show_render"},
-        {"cloth_manager.bake_from_cache", "cloth_manager.reset_bakes"},
+        {"cloth_tool_selected", "show_viewport", "show_render", "cloth_tool_model"},
+        {"cloth_manager.bake_from_cache", "cloth_manager.reset_bakes", "cloth_manager.set_included"},
     ),
     "texture_resolution": (
         {"threshold", "include_shared"},
@@ -104,17 +130,31 @@ class LayoutTrace:
         self.calls = {}
         self.root_calls = []
         self.controls = []
+        self.extras = {}
         self.layout = Layout(self)
 
 
 class Layout:
-    def __init__(self, trace, *, section=None, header=False, root=True, parent=None):
+    def __init__(self, trace, *, section=None, header=False, root=True, parent=None, extra=None):
         self.trace = trace
+        self.extra = extra
         self.section = section
         self.header = header
         self.root = root
         self.parent = parent
         self._enabled = self._active = True
+        self._split = None
+
+    @property
+    def use_property_split(self):
+        # Like UILayout, a sub-layout inherits property split until it sets its own.
+        if self._split is not None:
+            return self._split
+        return self.parent.use_property_split if self.parent is not None else False
+
+    @use_property_split.setter
+    def use_property_split(self, value):
+        self._split = bool(value)
 
     @property
     def enabled(self):
@@ -134,7 +174,9 @@ class Layout:
 
     def _record(self, method, *arguments):
         entry = (method, *arguments)
-        if self.header:
+        if self.extra is not None:
+            self.trace.extras[self.extra].append(entry)
+        elif self.header:
             if method != "label":
                 raise AssertionError("Section headers should contain their label")
             self.trace.headers.append((self.section, *arguments))
@@ -145,13 +187,14 @@ class Layout:
 
     def _child(self, method):
         self._record(method)
-        return Layout(self.trace, section=self.section, root=False, parent=self)
+        return Layout(self.trace, section=self.section, root=False, parent=self, extra=self.extra)
 
-    def _control(self, kind, identifier, *, data=None, properties=None):
+    def _control(self, kind, identifier, *, data=None, properties=None, text=None, expand=False):
         self.trace.controls.append({
             "kind": kind, "identifier": identifier, "data": data,
-            "properties": properties, "section": self.section,
+            "properties": properties, "section": self.section, "text": text,
             "enabled": self.enabled, "active": self.active,
+            "expand": expand, "split": self.use_property_split,
         })
 
     def panel(self, identifier, *, default_closed=False):
@@ -190,7 +233,7 @@ class Layout:
         if data.bl_rna.properties.get(property_name) is None:
             raise AssertionError(f"Unknown RNA field: {property_name}")
         self._record("prop", property_name, _freeze(getattr(data, property_name)))
-        self._control("prop", property_name, data=data)
+        self._control("prop", property_name, data=data, expand=bool(kwargs.get("expand")))
 
     def operator(self, identifier, **kwargs):
         namespace, name = identifier.split(".", 1)
@@ -198,9 +241,24 @@ class Layout:
         operation.get_rna_type()
         self._record("operator", identifier)
         properties = SimpleNamespace()
-        self._control("operator", identifier, properties=properties)
+        self._control("operator", identifier, properties=properties, text=kwargs.get("text"))
         self.trace.controls[-1]["available"] = self.enabled and operation.poll()
         return properties
+
+    def _drawn(self, kind, identifier, cls, target, **kwargs):
+        # Header, menu and popover content is recorded apart from section calls.
+        if cls is None:
+            raise AssertionError(f"Unknown {kind}: {identifier}")
+        key = f"{kind}:{identifier}"
+        self.trace.extras.setdefault(key, [])
+        layout = Layout(self.trace, section=key, root=False, parent=self, extra=key)
+        cls.draw(SimpleNamespace(layout=layout), bpy.context)
+
+    def menu(self, menu, **kwargs):
+        self._drawn("menu", menu, bpy.types.Menu.bl_rna_get_subclass_py(menu, None), menu)
+
+    def popover(self, *, panel, **kwargs):
+        self._drawn("popover", panel, bpy.types.Panel.bl_rna_get_subclass_py(panel, None), panel)
 
     def separator(self, **kwargs):
         self._record("separator")
@@ -285,6 +343,13 @@ class SidebarDrawTests(unittest.TestCase):
         modifier = obj.modifiers.new("Sidebar Cloth Simulation", "CLOTH")
         modifier.settings.quality = 1
         modifier.point_cache.frame_start, modifier.point_cache.frame_end = 1, 4
+        obj.cloth_tool_selected = True
+        return obj
+
+    def cloth_named(self, name):
+        obj = self.mesh(name)
+        modifier = obj.modifiers.new(f"{name} Cloth", "CLOTH")
+        modifier.settings.quality = 1
         obj.cloth_tool_selected = True
         return obj
 
@@ -377,9 +442,18 @@ class SidebarDrawTests(unittest.TestCase):
         bpy.context.view_layer.update()
         before = self.snapshot()
         trace = LayoutTrace(mode=mode, closed_id=closed_id)
+        draw_header = getattr(panel, "draw_header_preset", None)
+        if draw_header is not None:
+            trace.extras["header"] = []
+            header = Layout(trace, section="header", root=False, extra="header")
+            draw_header(SimpleNamespace(layout=header), bpy.context)
         panel.draw(SimpleNamespace(layout=trace.layout), bpy.context)
         self.assertEqual(self.snapshot(), before, f"Drawing {panel.__name__} changed scene data")
         return trace
+
+    def main_labels(self, package):
+        trace = self.draw(self.panels[package][0])
+        return [entry[1] for entry in trace.root_calls if entry[0] == "label"]
 
     def assert_closed_draws(self, panel):
         opened = self.draw(panel)
@@ -401,6 +475,53 @@ class SidebarDrawTests(unittest.TestCase):
                 for other, calls in opened.calls.items():
                     self.assertEqual(selected.calls[other], [] if other == identifier else calls)
         return opened
+
+    def test_tracer_counts_header_and_menu_controls(self):
+        ui = importlib.import_module("smart_empty._updates.ui")
+
+        class TRACER_MT_menu(bpy.types.Menu):
+            bl_label = "Tracer Menu"
+
+            def draw(self, context):
+                self.layout.operator("object.add_smart_empty_baked")
+
+        class TRACER_PT_header(bpy.types.Panel):
+            bl_label = "Tracer"
+            bl_space_type = "VIEW_3D"
+            bl_region_type = "UI"
+
+            def draw_header_preset(self, context):
+                ui.tool_header(self.layout, docs="README.md", menu="TRACER_MT_menu")
+
+            def draw(self, context):
+                self.layout.label(text="Body")
+
+        for cls in (TRACER_MT_menu, TRACER_PT_header):
+            bpy.utils.register_class(cls)
+            self.addCleanup(bpy.utils.unregister_class, cls)
+        for mode in ("open", "closed"):
+            trace = self.draw(TRACER_PT_header, mode=mode)
+            self.assertEqual(trace.calls, {})
+            self.assertEqual(trace.headers, [])
+            controls = {(c["identifier"], c["section"]) for c in trace.controls}
+            self.assertIn(("object.add_smart_empty_baked", "menu:TRACER_MT_menu"), controls)
+            self.assertIn(("wm.url_open", "header"), controls)
+            self.assertIn("header", trace.extras)
+            self.assertIn("menu:TRACER_MT_menu", trace.extras)
+            self.assertEqual(trace.root_calls, [("label", "Body", "NONE")])
+
+    def test_button_text_matches_operator_label(self):
+        self.populated_scene()
+        for package in MODULE_NAMES:
+            for panel in self.panels[package]:
+                for control in self.draw(panel).controls:
+                    text = control.get("text")
+                    if control["kind"] != "operator" or not text:
+                        continue
+                    with self.subTest(package=package, operator=control["identifier"], text=text):
+                        label = _operator_label(control["identifier"])
+                        self.assertTrue(text == label or (control["identifier"], text) in TOGGLE_TEXT_ALLOWLIST,
+                                        f"{text!r} != {label!r}")
 
     def test_all_registered_sidebars_keep_later_headers_when_bodies_close(self):
         self.populated_scene()
@@ -429,6 +550,33 @@ class SidebarDrawTests(unittest.TestCase):
                             self.draw(panel)
                             self.draw(panel, mode="closed")
                             self.draw(panel, mode="defaults")
+
+    def test_unsaved_file_warning(self):
+        self.assertEqual(bpy.data.filepath, "")
+        warning = "Unsaved file: copies will go to Blender's user folder"
+        self.assertIn(warning, self.main_labels("texture_resolution"))
+        self.scene.helix_texture_resolution.output_directory = tempfile.gettempdir()
+        self.assertNotIn(warning, self.main_labels("texture_resolution"))
+
+    def test_report_line_keeps_skip_and_fail_counts(self):
+        self.scene.helix_texture_resolution.last_report = "Setup: 3 images; 1 skipped; 0 failed"
+        self.assertIn("Setup: 3 images · 1 skipped · 0 failed", self.main_labels("texture_resolution"))
+
+    def test_memory_is_one_line_in_the_textures_section_and_help_sections_are_gone(self):
+        self.populated_scene()
+        trace = self.draw(self.panels["texture_resolution"][0])
+        self.assertEqual([h[1] for h in trace.headers], ["Options", "Textures (1)"])
+        textures_id = trace.panels[1][0]
+        vram = [e for e in trace.calls[textures_id] if e[0] == "label" and "VRAM" in e[1]]
+        self.assertEqual(len(vram), 1)
+        self.assertFalse([t for t in self.main_labels("texture_resolution") if "VRAM" in t])
+        self.assertEqual(trace.panels[0][0], "helix_tools.texture_resolution.settings")
+        self.assertEqual(textures_id, "helix_tools.texture_resolution.images")
+
+    def test_texture_header_menu_holds_refresh_and_details(self):
+        trace = self.draw(self.panels["texture_resolution"][0])
+        menu = {c["identifier"] for c in trace.controls if c["section"] == "menu:HELIX_TEXTURES_MT_more"}
+        self.assertEqual(menu, {"helix_textures.refresh_statistics", "helix_textures.details"})
 
     def test_texture_missing_statistics_can_be_refreshed_without_setup(self):
         addon = self.modules["texture_resolution"]
@@ -475,6 +623,11 @@ class SidebarDrawTests(unittest.TestCase):
         collect("jump_by_time")
         self.metadata.helix_hair_cull.mode = "LOW"
         collect("hair_contact_culler")
+        # The model override is only drawn for the active cloth cage.
+        cage = next(obj for obj in self.scene.objects
+                    if any(m.type == "CLOTH" for m in obj.modifiers))
+        bpy.context.view_layer.objects.active = cage
+        collect("cloth_cache_manager")
         settings = self.scene.area_light_shadow_control
         settings.scope = "COLLECTIONS"
         collection = bpy.data.collections.new("Feature inventory light targets")
@@ -513,6 +666,36 @@ class SidebarDrawTests(unittest.TestCase):
                             if control["kind"] == "operator" and control["identifier"] == action]
                 self.assertTrue(controls, "The normal action requires opening optional settings")
                 self.assertTrue(any(control["available"] for control in controls))
+
+    def test_smart_empty_sections_are_options_and_anchors_closed(self):
+        trace = self.draw(self.panels["smart_empty"][0], mode="defaults")
+        self.assertEqual([default for _, default in trace.panels], [True, True])
+        self.assertEqual(trace.headers[0][1], "Options")
+        self.assertTrue(trace.headers[1][1].startswith("Anchors ("))
+
+    def test_smart_empty_main_area_ends_with_primary_and_hides_legacy_controls(self):
+        trace = self.draw(self.panels["smart_empty"][0], mode="defaults")
+        main = [c["identifier"] for c in trace.controls if c["section"] is None]
+        self.assertEqual(main[-1], "object.add_smart_empty_baked")
+        names = {c["identifier"] for c in trace.controls}
+        self.assertFalse(names & {"use_local_orientation", "list_scope"})
+
+    def test_jump_panel_has_only_an_options_section(self):
+        trace = self.draw(self.panels["jump_by_time"][0], mode="defaults")
+        self.assertEqual(trace.panels, [("helix_tools.jump_by_time.timeline_mapping", True)])
+        self.assertEqual(trace.headers[0][1], "Options")
+
+    def test_jump_align_sits_in_main_area_as_an_icon_button(self):
+        controls = self.draw(self.panels["jump_by_time"][0], mode="defaults").controls
+        align = [c for c in controls if c["identifier"] == "jbt.align_offset"]
+        self.assertEqual([c["section"] for c in align], [None])
+        self.assertEqual(align[0]["text"], "")
+
+    def test_jump_main_area_ends_with_primary_then_status(self):
+        trace = self.draw(self.panels["jump_by_time"][0], mode="defaults")
+        main = [c["identifier"] for c in trace.controls if c["section"] is None]
+        self.assertEqual(main[-1], "jbt.jump_to_time")
+        self.assertEqual(trace.root_calls[-1][0], "label")
 
     def test_jump_primary_action_disables_invalid_input_without_requiring_mapping(self):
         panel = self.panels["jump_by_time"][0]
@@ -569,17 +752,88 @@ class SidebarDrawTests(unittest.TestCase):
         group.objects.link(unrelated)
         self.assertFalse(scan_available())
 
+    def test_only_options_section_remains(self):
+        self.camera_results()
+        trace = self.draw(self.panels["camera_timeline_culler"][0], mode="defaults")
+        self.assertEqual([h[1] for h in trace.headers], ["Options"])
+
     def test_hair_before_build_preserves_ids_and_later_build_section(self):
         self.hair()
         panel = self.panels["hair_contact_culler"][0]
-        before_build = self.assert_closed_draws(panel)
-        self.assertEqual(len(before_build.panels), 2)
+        before_build = self.draw(panel)
+        self.assertEqual(self.draw(panel, mode="closed").root_calls, before_build.root_calls)
+        self.assertEqual(before_build.panels, [])
+        self.assertIn(("operator", "helix.hair_cull_build"), before_build.root_calls)
         addon = self.modules["hair_contact_culler"]
         self.metadata = addon.create_bundle(self.source, [self.garment])
         addon.compile_bundle(self.metadata)
         after_build = self.assert_closed_draws(panel)
-        self.assertEqual(before_build.panels, after_build.panels[:2])
-        self.assertGreater(len(after_build.panels), len(before_build.panels))
+        self.assertEqual([panel_id.rsplit(".", 1)[-1] for panel_id, _ in after_build.panels],
+                         ["garments", "advanced"])
+        self.assertEqual([title for _, title, _ in after_build.headers], ["Garments (1)", "Options"])
+        self.assertTrue(all(closed for _, closed in after_build.panels))
+
+    def test_status_is_drawn_once_and_says_built(self):
+        self.hair(built=True)
+        trace = self.draw(self.panels["hair_contact_culler"][0])
+        labels = [entry[1] for calls in trace.calls.values() for entry in calls if entry[0] == "label"]
+        labels += [entry[1] for entry in trace.root_calls if entry[0] == "label"]
+        self.assertEqual(labels.count("Trim built"), 1)
+        self.assertNotIn("Trim ready", labels)
+        self.assertEqual(trace.extras.get("menu:HAIR_MT_more", []).count(("label", "Trim built", "CHECKMARK")), 0)
+
+    def test_hair_problem_is_one_error_line_above_a_disabled_build(self):
+        addon = self.modules["hair_contact_culler"]
+        source = make_hair("Sidebar Hair")
+        source.data.set_types(type="CATMULL_ROM")
+        select_objects(make_garment("Sidebar Garment"), source)
+        trace = self.draw(self.panels["hair_contact_culler"][0])
+        self.assertEqual(trace.panels, [])
+        problem = "Hair must use Poly curves (Edit Mode › Curves › Set Curve Type › Poly)"
+        errors = [e for e in trace.root_calls if e[0] == "label" and e[2] == "ERROR"]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(addon.input_problem(source, [bpy.data.objects["Sidebar Garment"]]), problem)
+        build = [c for c in trace.controls if c["identifier"] == "helix.hair_cull_build"]
+        self.assertFalse(build[0]["available"])
+
+    def test_hair_garment_rows_say_which_trim_is_off(self):
+        self.hair(built=True)
+        panel = self.panels["hair_contact_culler"][0]
+
+        def row_labels():
+            trace = self.draw(panel)
+            return [e for e in trace.calls["helix_tools.hair_contact_culler.garments"] if e[0] == "label"]
+
+        self.assertEqual(row_labels()[0][1:], ("Sidebar Garment", "MESH_DATA"))
+        hidden = bpy.data.collections.new("Render Off")
+        self.scene.collection.children.link(hidden)
+        hidden.objects.link(self.garment)
+        self.scene.collection.objects.unlink(self.garment)
+        self.view_layer = bpy.context.view_layer
+        self.view_layer.layer_collection.children["Render Off"].collection.hide_render = True
+        self.assertEqual(row_labels()[0][1:], ("Sidebar Garment (no render trim)", "HIDE_ON"))
+        self.garment.hide_set(True)
+        self.assertEqual(row_labels()[0][1:], ("Sidebar Garment (no trim)", "HIDE_ON"))
+        hidden.hide_render = False
+        self.assertEqual(row_labels()[0][1:], ("Sidebar Garment (no viewport trim)", "HIDE_ON"))
+
+    def test_hair_stale_and_blocked_draws_one_error_line(self):
+        self.hair(built=True)
+        self.metadata.helix_hair_cull.valid = False
+        self.metadata.helix_hair_cull.status = "Stale: something changed; rebuild"
+        self.source.scale = (1, 2, 1)
+        bpy.context.view_layer.update()
+        trace = self.draw(self.panels["hair_contact_culler"][0])
+        errors = [e for e in trace.root_calls if e[0] == "label" and e[2] == "ERROR"]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("Apply the hair object's scale first", errors[0][1])
+
+    def test_hair_header_menu_holds_check_and_remove(self):
+        self.hair(built=True)
+        trace = self.draw(self.panels["hair_contact_culler"][0])
+        menu = {c["identifier"] for c in trace.controls if c["section"] == "menu:HAIR_MT_more"}
+        self.assertEqual(menu, {"helix.hair_cull_validate", "helix.hair_cull_remove"})
+        self.assertFalse(any(c["identifier"] in menu for c in trace.controls if c["section"] is None))
 
     def test_hair_preview_and_missing_garment_branches_tolerate_closed_bodies(self):
         self.hair(built=True)
@@ -604,15 +858,16 @@ class SidebarDrawTests(unittest.TestCase):
         group = self.camera_results()
         panel = self.panels["camera_timeline_culler"][0]
         opened = self.assert_closed_draws(panel)
-        self.assertIn("Results", [title for _, title, _ in opened.headers])
-        self.scene.camera_cull_settings.scope = "PREVIEW"
+        self.assertEqual([title for _, title, _ in opened.headers], ["Options"])
+        self.assertTrue(any(c["identifier"] == "object.camera_cull_restore" for c in opened.controls))
+        self.scene.camera_cull_settings.scope = "PREVIEW"  # legacy value, ignored
         self.scene.use_preview_range = True
         self.scene.frame_preview_start, self.scene.frame_preview_end = 2, 3
         unrelated = bpy.data.objects.new("Unrelated result content", None)
         group.objects.link(unrelated)
         self.assert_closed_draws(panel)
 
-    def test_cloth_objects_section_keeps_real_cache_controls_and_later_about(self):
+    def test_cloth_sections_keep_real_cache_controls_for_unchecked_cages_and_options(self):
         cloth = self.cloth()
         unchecked = self.mesh("Unchecked Cloth")
         unchecked.modifiers.new("Other Cloth", "CLOTH")
@@ -620,10 +875,208 @@ class SidebarDrawTests(unittest.TestCase):
         cloth.modifiers[0].show_render = False
         panel = self.panels["cloth_cache_manager"][0]
         opened = self.assert_closed_draws(panel)
-        self.assertIn("Cloth Objects", [title for _, title, _ in opened.headers])
-        self.assertEqual(sum(call[:2] == ("prop", "cloth_tool_selected")
-                             for calls in opened.calls.values() for call in calls), 2)
-        self.assertIn("About", [title for _, title, _ in opened.headers])
+        titles = [title for _, title, _ in opened.headers]
+        self.assertEqual(titles[-1], "Options")
+        self.assertEqual(sum(c["identifier"] == "cloth_tool_selected" for c in opened.controls), 2)
+        self.assertEqual(sum(c["identifier"] == "show_render" for c in opened.controls), 2)
+
+    def test_each_cage_is_one_row_without_cache_detail_lines(self):
+        for index in range(3):
+            self.cloth_named(f"Cage {index}")
+        trace = self.draw(self.panels["cloth_cache_manager"][0])
+        labels = [e[1] for calls in trace.calls.values() for e in calls if e[0] == "label"]
+        self.assertFalse([l for l in labels if l.startswith("Frames ") or l == "No cache data"])
+        self.assertEqual(sum(1 for c in trace.controls if c["identifier"] == "cloth_tool_selected"), 3)
+
+    def test_sections_are_groups_plus_options(self):
+        self.cloth()
+        trace = self.draw(self.panels["cloth_cache_manager"][0])
+        titles = [h[1] for h in trace.headers]
+        for removed in ("Cloth Objects", "Grouping", "About"):
+            self.assertNotIn(removed, titles)
+        self.assertEqual(titles[-1], "Options")
+        self.assertEqual(trace.headers[-1][0], "helix_tools.cloth_cache_manager.options")
+        self.assertTrue(dict(trace.panels)["helix_tools.cloth_cache_manager.options"])
+
+    def test_model_override_is_shown_for_the_active_cage_only(self):
+        cages = [self.cloth_named(f"Cage {i}") for i in range(3)]
+        bpy.context.view_layer.objects.active = cages[1]
+        controls = self.draw(self.panels["cloth_cache_manager"][0]).controls
+        self.assertEqual([c["data"] for c in controls if c["identifier"] == "cloth_tool_model"], [cages[1]])
+        bpy.context.view_layer.objects.active = self.mesh("Not A Cage")
+        trace = self.draw(self.panels["cloth_cache_manager"][0])
+        self.assertFalse([c for c in trace.controls if c["identifier"] == "cloth_tool_model"])
+        self.assertIn(("label", "Select a cloth cage", "NONE"),
+                      trace.calls["helix_tools.cloth_cache_manager.options"])
+
+    def test_cloth_menu_holds_check_and_uncheck_all(self):
+        self.cloth()
+        trace = self.draw(self.panels["cloth_cache_manager"][0])
+        menu = [c for c in trace.controls if c["section"] == "menu:CLOTH_MT_more"]
+        self.assertEqual({c["text"] for c in menu}, {"Check All", "Uncheck All"})
+
+    def installed_scene_cache(self, module):
+        was_installed = module.scene_cache._state().installed
+        module.scene_cache.install()
+        if not was_installed:
+            self.addCleanup(module.scene_cache.uninstall)
+
+    def test_cloth_group_discovery_is_cached_and_not_rescanned_in_draw(self):
+        cages = [self.cloth_named(f"Cage {index}") for index in range(2)]
+        module = self.modules["cloth_cache_manager"]
+        panel = self.panels["cloth_cache_manager"][0]
+        self.installed_scene_cache(module)
+        with mock.patch.object(module, "cloth_groups", wraps=module.cloth_groups) as groups:
+            self.draw(panel)
+            self.draw(panel)
+        self.assertEqual(groups.call_count, 1)
+
+        # A Model override regroups the cage on the next draw, with no depsgraph update.
+        model = self.mesh("Override Model")
+        bpy.context.view_layer.update()
+        self.draw(panel)
+        cages[0].cloth_tool_model = model
+        trace = self.draw(panel)
+        section = next(identifier for identifier, title, _ in trace.headers
+                       if title == "Override Model (1)")
+        self.assertEqual([c["data"] for c in trace.controls
+                          if c["section"] == section and c["identifier"] == "cloth_tool_selected"],
+                         [cages[0]])
+
+    def test_cloth_draw_resolves_cached_cages_without_walking_the_scene(self):
+        cages = [self.cloth_named(f"Cage {index}") for index in range(3)]
+        excluded = bpy.data.collections.new("Excluded Cages")
+        self.scene.collection.children.link(excluded)
+        hidden = self.cloth_named("Excluded Cage")
+        excluded.objects.link(hidden)
+        self.scene.collection.objects.unlink(hidden)
+        bpy.context.view_layer.layer_collection.children["Excluded Cages"].exclude = True
+        module = self.modules["cloth_cache_manager"]
+        panel = self.panels["cloth_cache_manager"][0]
+        self.installed_scene_cache(module)
+        self.draw(panel)  # Warm the cache.
+
+        class CountingScene:
+            """The real scene, except that every use of scene.objects is counted."""
+
+            def __init__(self, scene):
+                self.scene, self.lookups = scene, []
+
+            def __getattr__(self, name):
+                if name == "objects":
+                    self.lookups.append(name)
+                return getattr(self.scene, name)
+
+        counting = CountingScene(self.scene)
+        context = SimpleNamespace(scene=counting, view_layer=bpy.context.view_layer,
+                                  mode=bpy.context.mode, object=bpy.context.object)
+        trace = LayoutTrace()
+        with mock.patch.object(module, "cloth_groups", wraps=module.cloth_groups) as groups:
+            panel.draw(SimpleNamespace(layout=trace.layout), context)
+        self.assertEqual(groups.call_count, 0)
+        listed = [c["data"] for c in trace.controls if c["identifier"] == "cloth_tool_selected"]
+        self.assertEqual(set(listed), set(cages) | {hidden})
+        # Only the cage outside the view layer falls back to scene.objects.
+        self.assertEqual(len(counting.lookups), 1)
+
+    def test_hair_setup_lookup_is_cached_and_not_rescanned_in_draw(self):
+        self.hair(built=True)
+        module = self.modules["hair_contact_culler"]
+        panel = self.panels["hair_contact_culler"][0]
+        self.installed_scene_cache(module)
+        self.draw(panel)  # Warm the cache.
+        with mock.patch.object(module, "bundles", wraps=module.bundles) as walk, \
+                mock.patch.object(module, "find_bundle", wraps=module.find_bundle) as lookup:
+            for mode in ("open", "closed", "defaults"):
+                trace = self.draw(panel, mode=mode)
+        self.assertEqual((walk.call_count, lookup.call_count), (0, 0))
+        self.assertIn(("operator", "helix.hair_cull_build"), trace.root_calls)
+        self.assertTrue(all(c["available"] for c in trace.controls
+                            if c["section"] == "menu:HAIR_MT_more"))
+
+    def test_hair_options_show_the_last_build_summary(self):
+        self.hair(built=True)
+        trace = self.draw(self.panels["hair_contact_culler"][0])
+        labels = [e[1] for e in trace.calls["helix_tools.hair_contact_culler.advanced"] if e[0] == "label"]
+        self.assertIn("Last build: 1 / 1 strands trimmed", labels)
+        self.metadata.helix_hair_cull.stats = ""
+        trace = self.draw(self.panels["hair_contact_culler"][0])
+        labels = [e[1] for e in trace.calls["helix_tools.hair_contact_culler.advanced"] if e[0] == "label"]
+        self.assertFalse([label for label in labels if label.startswith("Last build")])
+
+    def test_expanded_enum_rows_turn_off_property_split(self):
+        self.populated_scene()
+        expanded = {}
+
+        def collect(package):
+            for panel in self.panels[package]:
+                for control in self.draw(panel).controls:
+                    if control["expand"]:
+                        expanded.setdefault(control["identifier"], set()).add(control["split"])
+
+        for package in MODULE_NAMES:
+            collect(package)
+        bpy.ops.object.armature_add()
+        bpy.ops.object.mode_set(mode="POSE")
+        try:
+            collect("smart_empty")
+        finally:
+            bpy.ops.object.mode_set(mode="OBJECT")
+        self.assertEqual(set(expanded), {"scope", "size_light_types", "mode", "jbt_input_mode", "bone_point"})
+        self.assertEqual({identifier: {False} for identifier in expanded}, expanded)
+
+    def test_jump_options_read_back_the_current_frame_as_external_time(self):
+        timeline = self.modules["jump_by_time"]
+        panel = self.panels["jump_by_time"][0]
+        self.scene.render.fps, self.scene.render.fps_base = 30, 1.0
+        self.scene.jbt_offset = 30
+        self.scene.frame_end = 2000
+        self.scene.frame_current = 1905
+        options = "helix_tools.jump_by_time.timeline_mapping"
+        trace = self.draw(panel)
+        self.assertEqual(trace.calls[options][-1], ("label", "Frame 1905 = 00:01:02.500 · 30 fps", "TIME"))
+        with mock.patch.object(timeline, "selected_fps", side_effect=ValueError("Frame rate must be above 0")):
+            trace = self.draw(panel)
+        self.assertFalse([e for e in trace.calls[options] if e[0] == "label"])
+        self.assertEqual(trace.root_calls[-1], ("label", "Frame rate must be above 0", "ERROR"))
+
+    def test_texture_status_shows_mixed_resolutions_and_preparing(self):
+        addon = self.modules["texture_resolution"]
+        panel = self.panels["texture_resolution"][0]
+        settings = self.scene.helix_texture_resolution
+        settings.output_directory = tempfile.gettempdir()  # No unsaved-file line in the main area.
+        settings.last_report = "Setup stopped: 1 images; 0 unchanged; 0 skipped; 0 failed"
+        statistics = {"original_ram": 0, "half_ram": 0, "current_ram": 0, "original_vram": 0,
+                      "half_vram": 0, "current_vram": 0, "count": 2, "current_mode": "MIXED"}
+        settings.statistics_json = json.dumps(statistics)
+
+        def status_lines():
+            return [e for e in self.draw(panel).root_calls if e[0] == "label"]
+
+        self.assertEqual(status_lines(), [("label", "Mixed resolutions in use", "INFO")])
+        statistics["current_mode"] = "HALF"
+        settings.statistics_json = json.dumps(statistics)
+        self.assertEqual(status_lines(), [("label", "Setup stopped: 1 images · 0 unchanged · 0 skipped · 0 failed", "INFO")])
+        # Between invoke and the first modal step there is no progress entry yet.
+        pointer = self.scene.as_pointer()
+        addon._RUNNING_SCENES.add(pointer)
+        self.addCleanup(addon._RUNNING_SCENES.discard, pointer)
+        self.assertEqual(status_lines(), [("label", "Preparing textures… (Esc to stop)", "TIME")])
+        addon._PROGRESS[pointer] = (1, 2, "wood_albedo")
+        self.addCleanup(addon._PROGRESS.pop, pointer, None)
+        self.assertEqual(status_lines(), [("label", "Preparing 1 of 2: wood_albedo (Esc to stop)", "TIME")])
+
+    def test_smart_empty_anchor_count_is_only_in_the_header_unless_empty(self):
+        panel = self.panels["smart_empty"][0]
+        section = "helix_tools.smart_empty.tracked_anchors"
+        trace = self.draw(panel)
+        self.assertEqual(trace.headers[1][1], "Anchors (0)")
+        self.assertIn(("label", "No anchors", "NONE"), trace.calls[section])
+        select_objects(self.mesh("Anchor Source"))
+        self.assertEqual(bpy.ops.object.add_smart_empty_baked(), {"FINISHED"})
+        trace = self.draw(panel)
+        self.assertEqual(trace.headers[1][1], "Anchors (1)")
+        self.assertFalse([e for e in trace.calls[section] if e[0] == "label" and "anchor" in e[1]])
 
     def test_cloth_model_sections_collapse_independently_and_keep_every_cage(self):
         models = [self.mesh(name) for name in ("Orc A", "Orc B")]
@@ -657,6 +1110,7 @@ class SidebarDrawTests(unittest.TestCase):
                           if control["identifier"] == "cloth_tool_selected"}, set(cages))
 
     def test_lighting_scope_source_shadow_and_renderer_branches_do_not_mutate(self):
+        panel = self.modules["area_light_shadow_control"].VIEW3D_PT_alsc_main
         self.light()
         self.light("Sidebar Point", "POINT")
         self.light("Sidebar Spot", "SPOT")
@@ -671,19 +1125,106 @@ class SidebarDrawTests(unittest.TestCase):
                         collection.objects.link(obj)
                 settings.collections.add().collection = collection
             with self.subTest(collection_scope_populated=populated):
-                self.assert_closed_draws(self.modules["area_light_shadow_control"].VIEW3D_PT_alsc_main)
+                self.assert_closed_draws(panel)
         for source_type in ("AREA", "POINT", "SPOT", "ALL3"):
             settings.size_light_types = source_type
             settings.size_reduction = 1.0
             settings.last_skipped = 2
             with self.subTest(source_type=source_type):
-                self.assert_closed_draws(self.modules["area_light_shadow_control"].VIEW3D_PT_alsc_sizes)
+                opened = self.assert_closed_draws(panel)
+                details = [c for c in opened.controls if c["identifier"] == "alsc.status_details"]
+                self.assertEqual({c["section"] for c in details}, {None, "menu:ALSC_MT_more"})
         settings.shadow_preset = "CRISP"
         for engine in ("BLENDER_EEVEE", "CYCLES"):
             self.scene.render.engine = engine
             with self.subTest(renderer=engine):
-                self.assert_closed_draws(self.modules["area_light_shadow_control"].VIEW3D_PT_alsc_shadows)
-        self.assert_closed_draws(self.modules["area_light_shadow_control"].VIEW3D_PT_alsc_scene)
+                self.assert_closed_draws(panel)
+        self.assertEqual(bpy.ops.alsc.eevee_scene_quality(), {"FINISHED"})
+        with self.subTest(render_preset="applied"):
+            opened = self.assert_closed_draws(panel)
+            restore = [c for c in opened.controls if c["identifier"] == "alsc.restore_render_settings"]
+            self.assertTrue(restore and all(c["available"] for c in restore))
+
+    def test_one_panel_two_closed_sections(self):
+        panels = self.panels["area_light_shadow_control"]
+        self.assertEqual([p.__name__ for p in panels], ["VIEW3D_PT_alsc_main"])
+        trace = self.draw(panels[0], mode="defaults")
+        self.assertEqual([h[1] for h in trace.headers], ["Shadow Detail", "Render Preset"])
+        self.assertTrue(all(default for _, default in trace.panels))
+
+    def test_light_sections_keep_their_saved_ids(self):
+        trace = self.draw(self.panels["area_light_shadow_control"][0], mode="defaults")
+        self.assertEqual([identifier for identifier, _ in trace.panels], [
+            "helix_tools.area_light_shadow_control.shadow_detail",
+            "helix_tools.area_light_shadow_control.scene_quality",
+        ])
+
+    def test_maintenance_actions_live_in_the_more_menu(self):
+        self.light()
+        trace = self.draw(self.panels["area_light_shadow_control"][0])
+        menu = {c["identifier"] for c in trace.controls if c["section"] == "menu:ALSC_MT_more"}
+        self.assertEqual(menu, {"alsc.capture_sizes", "alsc.refresh_sizes", "minimum_size", "alsc.status_details"})
+
+    def test_light_layout_follows_spec_order_without_targets_control(self):
+        self.light()
+        trace = self.draw(self.panels["area_light_shadow_control"][0])
+
+        def identifiers(section):
+            return [c["identifier"] for c in trace.controls if c["section"] == section]
+
+        self.assertEqual(identifiers(None), [
+            "scope", "alsc.enable_eevee_shadows", "size_light_types", "size_reduction", "alsc.restore_sizes",
+        ])
+        self.assertIn(("label", "1 light", "NONE"), trace.root_calls)
+        self.assertEqual(trace.root_calls[-1][0], "label")
+        self.assertEqual(identifiers("helix_tools.area_light_shadow_control.shadow_detail"), [
+            "shadow_preset", "shadow_filter", "shadow_resolution", "absolute_resolution",
+            "shadow_jitter", "shadow_overblur", "shadow_casting", "alsc.apply_shadows",
+        ])
+        self.assertEqual(identifiers("helix_tools.area_light_shadow_control.scene_quality"), [
+            "viewport_jitter", "alsc.eevee_scene_quality", "alsc.restore_render_settings",
+            "alsc.save_suggested_startup", "alsc.restore_previous_startup",
+        ])
+        self.assertIn(("label", "Startup File", "NONE"),
+                      trace.calls["helix_tools.area_light_shadow_control.scene_quality"])
+        self.assertNotIn("shadow_scope", {c["identifier"] for c in trace.controls})
+        self.assertEqual(identifiers("header"), ["wm.url_open"])
+        self.assertIn("menu:ALSC_MT_more", trace.extras)
+
+    def test_light_status_line_is_neutral_until_something_runs(self):
+        panel = self.panels["area_light_shadow_control"][0]
+        self.light()
+        self.assertEqual(self.draw(panel, mode="defaults").root_calls[-1], ("label", "No changes yet.", "NONE"))
+        self.assertEqual(bpy.ops.alsc.refresh_sizes(), {"FINISHED"})
+        status = self.scene.area_light_shadow_control.last_status
+        self.assertEqual(status, "Found 1 resizable light; nothing to change.")
+        self.assertEqual(self.draw(panel, mode="defaults").root_calls[-1], ("label", status, "NONE"))
+
+    def test_light_redraws_read_scope_counts_from_scene_cache(self):
+        addon = self.modules["area_light_shadow_control"]
+        panel = self.panels["area_light_shadow_control"][0]
+        settings = self.scene.area_light_shadow_control
+        self.light()
+
+        def count_label():
+            trace = self.draw(panel, mode="defaults")
+            return trace.root_calls[next(index for index, call in enumerate(trace.root_calls)
+                                         if call[:2] == ("prop", "scope")) + 1]
+
+        self.assertEqual(count_label(), ("label", "1 light", "NONE"))
+        with mock.patch.object(addon, "_object_scope",
+                               side_effect=AssertionError("Light Control redraws must not scan the scene")):
+            for mode in ("open", "closed", "defaults"):
+                self.draw(panel, mode=mode)
+        self.light("Second Sidebar Light", "POINT")
+        self.assertEqual(count_label(), ("label", "2 lights", "NONE"))
+        settings.scope = "COLLECTIONS"
+        self.assertEqual(count_label(), ("label", "0 lights", "NONE"))
+        collection = bpy.data.collections.new("Sidebar Count Collection")
+        self.scene.collection.children.link(collection)
+        settings.collections.add().collection = collection
+        collection.objects.link(bpy.data.objects["Sidebar Light"])
+        self.assertEqual(count_label(), ("label", "1 light", "NONE"))
 
     def test_smart_empty_pose_tracking_and_jump_invalid_input_support_closed_sections(self):
         bpy.ops.object.armature_add()
@@ -692,7 +1233,8 @@ class SidebarDrawTests(unittest.TestCase):
         try:
             self.assertEqual(bpy.ops.object.add_smart_empty_baked(), {"FINISHED"})
             self.scene.helix_smart_empty_settings.rig = rig
-            self.scene.helix_smart_empty_settings.list_scope = "RIG"
+            self.scene.helix_smart_empty_settings.list_scope = "ALL"  # legacy no-op
+            self.scene.helix_smart_empty_settings.use_local_orientation = True  # legacy no-op
             self.assert_closed_draws(self.panels["smart_empty"][0])
         finally:
             bpy.ops.object.mode_set(mode="OBJECT")

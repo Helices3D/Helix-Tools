@@ -3,8 +3,8 @@
 **Note:** These tools are mostly vibecoded, so you may encounter minor issues.
 
 Seven tools by Helices3D for **Blender 5.2.2 LTS**, available together or individually.
-Expand **Helix Tools** in the 3D Viewport sidebar (`N`), then open the tool you
-need. Use the filter button in the header to choose which tool panels appear;
+The **Helix Tools** panel in the 3D Viewport sidebar (`N`) starts open; open the
+tool you need. Use the filter button in the header to choose which tool panels appear;
 your choices persist across projects and restarts.
 
 **[Download the complete Helix Tools suite](https://github.com/Helices3D/Helix-Tools/releases/latest/download/helix_tools.zip)**
